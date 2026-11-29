@@ -42,16 +42,16 @@ let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
     .adjustment(DocumentAdjustment::charge("paper invoice", dec!(1.50)))
     .build()?;
 
-let s = |a: billing::Amount| format!("{a:.2}");
-assert_eq!(s(doc.line_net(0)), "361.80");          // 356.80 + 5.00, each reduced on its own
-assert_eq!(s(doc.line_net(1)), "8.33");
-assert_eq!(s(doc.line_total()), "370.13");         // BT-106
-assert_eq!(s(doc.allowance_total()), "10.01");     // BT-107
-assert_eq!(s(doc.charge_total()), "1.50");         // BT-108
-assert_eq!(s(doc.tax_exclusive_total()), "361.62"); // BT-109
-assert_eq!(s(doc.vat_total()), "68.71");           // BT-110 = round(361.62 × 19 %)
-assert_eq!(s(doc.tax_inclusive_total()), "430.33"); // BT-112
-assert_eq!(s(doc.payable()), "430.33");            // BT-115
+let s = |a| doc.scale().decimal(a).map(|d| d.to_string());
+assert_eq!(s(doc.line_net(0))?, "361.80");           // 356.80 + 5.00, each reduced on its own
+assert_eq!(s(doc.line_net(1))?, "8.33");
+assert_eq!(s(doc.line_total())?, "370.13");          // BT-106
+assert_eq!(s(doc.allowance_total())?, "10.01");      // BT-107
+assert_eq!(s(doc.charge_total())?, "1.50");          // BT-108
+assert_eq!(s(doc.tax_exclusive_total())?, "361.62"); // BT-109
+assert_eq!(s(doc.vat_total())?, "68.71");            // BT-110 = round(361.62 × 19 %)
+assert_eq!(s(doc.tax_inclusive_total())?, "430.33"); // BT-112
+assert_eq!(s(doc.payable())?, "430.33");             // BT-115
 
 // Every derived amount already fits the scale: there is nothing left to round.
 assert!(doc.vat_groups().iter().all(|g| g.taxable_base().fits(2) && g.tax().fits(2)));
@@ -74,10 +74,10 @@ These rules cannot fail on a `Document`, so nothing checks them:
 | `BR-DEC-09`, `BR-DEC-12` … `BR-DEC-16`, `BR-DEC-19`, `BR-DEC-20`, `BR-DEC-23`, `BR-DEC-24` | at most two decimals, at `AmountScale::EN16931` |
 
 A `Document` exists only through `build()` (deserialisation included) and its fields
-are private, so there is no `validate()`. What `build()` **does** check is everything that depends on the inputs: prices
-(`BR-27`), base quantities (`PEPPOL-EN16931-R121`), units (`PEPPOL-EN16931-R130`),
-stated bases (`PEPPOL-EN16931-R040`), VAT categories and reasons, and settlement. Each
-failure is an [`Error`](../errors/) with a location.
+are private, so there is no `validate()`. What `build()` **does** check is everything
+that depends on the inputs: prices (`BR-27`), base quantities (`PEPPOL-EN16931-R121`),
+units (`PEPPOL-EN16931-R130`), stated bases (`PEPPOL-EN16931-R040`), VAT categories and
+reasons, and settlement. Each failure is an [`Error`](../errors/) with a location.
 
 ## The one check that is left: `PEPPOL-EN16931-R120`
 

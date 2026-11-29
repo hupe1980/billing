@@ -60,8 +60,8 @@ assert_eq!(doc.payable(), Amount::parse("50.40")?);      // BT-115
 
 ## Reading the result
 
-Every total is an accessor returning an `Amount` (an `i64` count of 10⁻⁵) on the
-document's scale; [the totals chain](../totals/) maps each to its business term.
+Every total is an accessor returning an `Amount<5>` that fits the document's scale;
+[the totals chain](../totals/) maps each to its business term.
 
 ```rust
 use billing::{AmountScale, Currency, Document, DocumentAdjustment, Line, Percent, Price, Quantity, UnitPrice, Vat};
@@ -73,16 +73,19 @@ let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
     .adjustment(DocumentAdjustment::allowance("loyalty", dec!(10)))
     .build()?;
 
-assert_eq!(doc.line_total().to_string(), "300.00000");          // BT-106
-assert_eq!(doc.allowance_total().to_string(), "10.00000");      // BT-107
-assert_eq!(doc.tax_exclusive_total().to_string(), "290.00000"); // BT-109
-assert_eq!(doc.vat_total().to_string(), "55.10000");            // BT-110
-assert_eq!(doc.tax_inclusive_total().to_string(), "345.10000"); // BT-112
-assert_eq!(format!("{:.2}", doc.payable()), "345.10");          // BT-115, as emitted
+let s = doc.scale();
+let at_scale = |a| s.decimal(a).map(|d| d.to_string());
+assert_eq!(at_scale(doc.line_total())?, "300.00");          // BT-106
+assert_eq!(at_scale(doc.allowance_total())?, "10.00");      // BT-107
+assert_eq!(at_scale(doc.tax_exclusive_total())?, "290.00"); // BT-109
+assert_eq!(at_scale(doc.vat_total())?, "55.10");            // BT-110
+assert_eq!(at_scale(doc.tax_inclusive_total())?, "345.10"); // BT-112
+assert_eq!(at_scale(doc.payable())?, "345.10");             // BT-115
+assert_eq!(s.minor_units(doc.payable())?, 34510);           // cents
 ```
 
-An `Amount<5>` prints five decimals; `{:.2}` only drops zeros here, since every
-derived amount already fits the scale.
+`scale.decimal` hands them out exactly as emitted
+([Taking amounts out](../amounts/#export)).
 
 ## Where to go next
 
@@ -99,4 +102,4 @@ derived amount already fits the scale.
 | deduct advances, cash-round, report VAT in another currency | [Settlement](../settlement/) |
 | compute Skonto or late-payment interest | [Payment terms](../payment-terms/) |
 | handle errors | [Errors](../errors/) |
-| upgrade from 0.15 | [Migrating from 0.15](../migrating/) |
+| upgrade from 0.16 or 0.15 | [Migrating](../migrating/) |

@@ -1,15 +1,36 @@
 +++
-title = "Migrating from 0.15"
-description = "0.16 is a breaking release without deprecation shims. The mechanical steps and the changes that compile but give different values; the CHANGELOG has the full old → new table."
+title = "Migrating"
+description = "What to change when upgrading: 0.16 → 0.17, then 0.15 → 0.16. Breaking releases have no deprecation shims; the CHANGELOG has the full old → new tables."
 weight = 140
 +++
 
-0.16 has no deprecation shims: every removed name is gone, so the compiler lists
-every affected site. The
+Breaking releases have no deprecation shims: a removed name is gone, so the compiler
+lists every affected site. The
 [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md) has the full
-old → new table; this page is the short version.
+old → new tables.
 
-## Mechanical steps
+## From 0.16
+
+- **Take totals out through the scale.** Replace `to_decimal()` plus `rescale(2)`,
+  `normalize()` or `round_dp(2)` with `doc.scale().decimal(amount)?`; replace `× 100`
+  with `minor_units`.
+- **Round your own values with the crate:** `scale.round(x)` or
+  `Rounding::round(x, dp)`, not a hand-picked `RoundingStrategy`.
+- **Multiply amounts with `scale.reduce_ratio(&[a, b], &[c])`**, not `Decimal` `*`
+  followed by a rounding; the VAT of one base is `vat.tax(base, scale)`.
+- **A stored fraction is `Percent::from_fraction(dec!(0.19))`.**
+- **`VatGroup` and `CreditApplication` do not deserialise.** Rebuild the document
+  from its inputs.
+- **Your own decimal fields:** `#[serde(with = "billing::decimal_str")]`.
+
+Compiles, prints differently: `Percent` displays normalised (`19 %` for 19.00) and a
+precision applies to the number (`{:.1}` is `19.0 %`); `Price` with a precision
+rounds half away from zero. The string grammar accepts trailing zeros past 28
+decimals.
+
+## From 0.15
+
+### Mechanical steps
 
 1. **`BillingDocument` → `Document`**, built with `Document::builder(currency, scale)`.
 2. **Tax layers → VAT attributes.** Put a `Vat` on each line and adjustment, or use
@@ -32,16 +53,16 @@ old → new table; this page is the short version.
 | `with_prepaid`, `with_advances` | `.payment(Payment::Gross { .. })`, `.payment(Payment::Advance(..))` |
 | `merge_period_documents`, `reverse(meta)` | `Document::concat`, `negated()` |
 
-## Changes that compile and give different values
+### Changes that compile and give different values
 
 - **Every leaf rounds once at the document's scale**, not via five decimals first; a
   half-unit amount can move by one cent, towards what a validator recomputes.
 - **VAT is rounded once per group**, and document allowances lower their group's
-  base (`BR-CO-17`), so former tax-layer users get a different, correct BT-110.
+  base (`BR-CO-17`), so BT-110 can differ from a tax-layer result, and is correct.
 - **Skonto and interest round at the document's scale.**
 - **`Rounding` has no floor or ceiling**; a credit rounds like the mirrored debit.
 - **`negated` is not `reverse`**: it negates amounts and writes no header.
-- **`Amount::parse("1,000")` is refused**, and `{:.2}` of an `Amount` now honours the
+- **`Amount::parse("1,000")` is refused**, and `{:.2}` of an `Amount` honours the
   precision.
 - **`Quantity::new`'s second argument is the BT-130 unit code** (`"KWH"`, not `"kWh"`).
 - **`Tiers::new` refuses unsorted tiers** instead of sorting them.

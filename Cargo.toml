@@ -1,6 +1,6 @@
 [package]
 name        = "billing"
-version     = "0.16.0"
+version     = "0.17.0"
 edition     = "2024"
 rust-version = "1.85"
 authors     = ["hupe1980"]
@@ -31,8 +31,7 @@ include     = [
     "/LICENSE-APACHE",
 ]
 
-# Show the serde-gated items on docs.rs. `--cfg docsrs` is reserved for future
-# `doc_cfg` feature badges; the crate does not use it yet.
+# docs.rs documents every feature, so the serde-gated items appear.
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

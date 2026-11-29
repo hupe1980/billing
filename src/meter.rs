@@ -36,13 +36,13 @@ use crate::{Error, ErrorKind, Location, Percentile, Result, Rounding, nearest_ra
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Sample {
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     value: Decimal,
     #[cfg_attr(
         feature = "serde",
         serde(
             default = "one",
-            with = "crate::decimal::serde_str",
+            with = "crate::decimal_str",
             skip_serializing_if = "is_one"
         )
     )]
@@ -306,7 +306,7 @@ impl Aggregation {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "RawConversion"))]
 pub struct UnitConversion {
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     divisor: Decimal,
     decimals: u8,
     rounding: Rounding,
@@ -315,7 +315,7 @@ pub struct UnitConversion {
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
 struct RawConversion {
-    #[serde(with = "crate::decimal::serde_str")]
+    #[serde(with = "crate::decimal_str")]
     divisor: Decimal,
     decimals: u8,
     rounding: Rounding,
@@ -457,18 +457,18 @@ impl Meter {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(try_from = "RawUsage"))]
 pub struct Usage {
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     numerator: Decimal,
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     denominator: Decimal,
 }
 
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
 struct RawUsage {
-    #[serde(with = "crate::decimal::serde_str")]
+    #[serde(with = "crate::decimal_str")]
     numerator: Decimal,
-    #[serde(with = "crate::decimal::serde_str")]
+    #[serde(with = "crate::decimal_str")]
     denominator: Decimal,
 }
 

@@ -4,6 +4,7 @@
 
 use rust_decimal::Decimal;
 
+use crate::wide::U256;
 use crate::{Error, ErrorKind, Result, Rounding};
 
 /// A lexically valid decimal: sign, integer digits, fraction digits (possibly
@@ -47,7 +48,18 @@ pub(crate) fn lex(s: &str) -> Result<Lexed<'_>> {
 /// (`"1.50"` has scale 2). Refuses what `Decimal` cannot hold exactly.
 pub(crate) fn parse(s: &str) -> Result<Decimal> {
     let lexed = lex(s)?;
-    let unsigned = s.trim_start_matches(['+', '-']);
+    let written = s.trim_start_matches(['+', '-']);
+    // Acceptance is by value: trailing zeros past Decimal's 28 decimals carry
+    // nothing (a written scale up to 28 is kept, "1.50" stays scale 2).
+    let trimmed;
+    let unsigned = if lexed.frac.len() > usize::from(MAX_DECIMALS) {
+        let frac = lexed.frac.trim_end_matches('0');
+        let keep = frac.len().max(1).min(lexed.frac.len());
+        trimmed = alloc::format!("{}.{}", lexed.int, &lexed.frac[..keep]);
+        trimmed.as_str()
+    } else {
+        written
+    };
     match Decimal::from_str_exact(unsigned) {
         Ok(d) => Ok(if lexed.negative { -d } else { d }),
         Err(_) => {
@@ -80,30 +92,47 @@ pub(crate) const fn pow10(n: u32) -> Option<i128> {
 /// integer division, one rounding by `rounding`. [`ErrorKind::DivisionByZero`]
 /// for `q = 0`, [`ErrorKind::Overflow`] past `i128`.
 pub(crate) fn ratio_units(
-    (mut n, ns): (i128, u32),
-    (mut q, qs): (i128, u32),
+    (n, ns): (i128, u32),
+    (q, qs): (i128, u32),
+    decimals: u32,
+    rounding: Rounding,
+) -> Result<i128> {
+    let wide = |m: i128| (m < 0, U256::from_u128(m.unsigned_abs()));
+    ratio_units_wide((wide(n), ns), (wide(q), qs), decimals, rounding)
+}
+
+/// A signed 256-bit magnitude: (negative, |m|).
+pub(crate) type Wide = (bool, U256);
+
+/// [`ratio_units`] on 256-bit magnitudes: the exact quotient is computed with a
+/// 256-bit intermediate, so [`ErrorKind::Overflow`] means the scaled numerator
+/// or denominator passes 256 bits, or the rounded result passes `i128`.
+pub(crate) fn ratio_units_wide(
+    ((n_neg, mut n), ns): (Wide, u32),
+    ((q_neg, mut q), qs): (Wide, u32),
     decimals: u32,
     rounding: Rounding,
 ) -> Result<i128> {
     let overflow = || Error::from(ErrorKind::Overflow);
-    if q == 0 {
+    if q.is_zero() {
         return Err(ErrorKind::DivisionByZero.into());
     }
-    if n == 0 {
+    if n.is_zero() {
         return Ok(0);
     }
     let e = i64::from(qs) + i64::from(decimals) - i64::from(ns);
-    let p = |e: i64| u32::try_from(e).ok().and_then(pow10).ok_or_else(overflow);
+    let k = u32::try_from(e.unsigned_abs()).map_err(|_| overflow())?;
     if e >= 0 {
-        n = n.checked_mul(p(e)?).ok_or_else(overflow)?;
+        n = n.checked_mul_pow10(k).ok_or_else(overflow)?;
     } else {
-        q = q.checked_mul(p(-e)?).ok_or_else(overflow)?;
+        q = q.checked_mul_pow10(k).ok_or_else(overflow)?;
     }
-    if q < 0 {
-        q = q.checked_neg().ok_or_else(overflow)?;
-        n = n.checked_neg().ok_or_else(overflow)?;
-    }
-    Ok(rounding.div(n, q))
+    let (quot, rem) = n.div_rem(q);
+    let up = rounding.rounds_up(quot.is_odd(), rem.is_zero(), rem.cmp(&rem.rest_of(q)));
+    let mag = quot.to_u128().ok_or_else(overflow)?;
+    let mag = mag.checked_add(u128::from(up)).ok_or_else(overflow)?;
+    let mag = i128::try_from(mag).map_err(|_| overflow())?;
+    Ok(if n_neg == q_neg { mag } else { -mag })
 }
 
 /// `num / den` rounded once to `decimals` (`0..=28`) by `rounding`, exactly
@@ -130,6 +159,43 @@ pub(crate) fn round_ratio(
         Decimal::try_from_i128_with_scale(units, u32::from(decimals))
             .map_err(|_| ErrorKind::Overflow)?,
     )
+}
+
+/// Write `value` then `suffix`. A formatter **precision** prints that many
+/// decimals, rounded half away from zero (EN 16931's rounding) or padded with
+/// zeros; a value that rounds to zero prints without a sign. Width, fill,
+/// alignment and the `+` flag apply to the whole text. Never panics (unlike
+/// `Decimal`'s own `{:.N}` at 27+ integer digits).
+pub(crate) fn fmt_decimal(
+    f: &mut core::fmt::Formatter<'_>,
+    value: Decimal,
+    suffix: &str,
+) -> core::fmt::Result {
+    use alloc::string::ToString;
+    let shown = match f.precision() {
+        Some(p) => {
+            let dp = u32::try_from(p).unwrap_or(u32::MAX);
+            let r = Rounding::HalfAwayFromZero.round(value, dp);
+            let text = r.abs().to_string();
+            let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
+            let mut s = alloc::string::String::from(int);
+            if p > 0 {
+                s.push('.');
+                s.push_str(frac);
+                for _ in frac.len()..p {
+                    s.push('0');
+                }
+            }
+            (r.is_sign_negative() && !r.is_zero(), s)
+        }
+        None => (
+            value.is_sign_negative() && !value.is_zero(),
+            value.abs().to_string(),
+        ),
+    };
+    let (negative, mut body) = shown;
+    body.push_str(suffix);
+    f.pad_integral(!negative, "", &body)
 }
 
 /// The most decimals a `Decimal` carries.
@@ -164,38 +230,102 @@ pub(crate) fn exact_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
 }
 
 #[cfg(feature = "serde")]
-pub(crate) mod serde_str {
-    //! `#[serde(with = "crate::decimal::serde_str")]` for `Decimal` fields:
-    //! serialise via `Display`, deserialise strings only, in the crate grammar.
+pub mod serde_str {
+    //! Serde for a `Decimal` as a **string in the crate's grammar** —
+    //! `[+-]digits[.digits]`, `.` as the only separator, no exponent, no `_`,
+    //! no grouping — and **never a number**. Use it on your own decimal fields
+    //! so they follow the same rule as [`Amount`](crate::Amount) and
+    //! [`Price`](crate::Price):
+    //!
+    //! ```
+    //! use billing::Decimal;
+    //! use rust_decimal::dec;
+    //!
+    //! #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    //! struct Effect {
+    //!     #[serde(with = "billing::decimal_str")]
+    //!     change: Decimal,
+    //!     #[serde(default, with = "billing::decimal_str::option")]
+    //!     share: Option<Decimal>,
+    //! }
+    //!
+    //! let e: Effect = serde_json::from_str(r#"{"change":"-12.50"}"#)?;
+    //! assert_eq!(e, Effect { change: dec!(-12.50), share: None });
+    //! assert_eq!(serde_json::to_string(&e)?, r#"{"change":"-12.50","share":null}"#);
+    //! for bad in [r#"{"change":12.5}"#, r#"{"change":"1e3"}"#, r#"{"change":"1_000"}"#, r#"{"change":"1,000"}"#] {
+    //!     assert!(serde_json::from_str::<Effect>(bad).is_err());
+    //! }
+    //! # Ok::<(), serde_json::Error>(())
+    //! ```
+    //!
+    //! A bare `Decimal` field without this attribute uses `rust_decimal`'s own
+    //! serde (enabled by this crate's `serde` feature), which **accepts JSON
+    //! numbers** — binary floats — and other spellings.
+    //!
+    //! Acceptance is by value: trailing zeros past 28 decimals are accepted; a
+    //! value `Decimal` cannot hold exactly is refused, never rounded.
 
     use core::fmt;
     use core::marker::PhantomData;
 
     use rust_decimal::Decimal;
     use serde::de::{self, Visitor};
-    use serde::{Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use crate::Result;
-
-    pub(crate) fn serialize<S: Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+    /// Serialise `d` as its decimal string (`"12.50"`, the scale as stored).
+    ///
+    /// # Errors
+    /// The serializer's own.
+    pub fn serialize<S: Serializer>(d: &Decimal, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(d)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
+    /// Deserialise a decimal string in the crate grammar; refuse a number.
+    ///
+    /// # Errors
+    /// A non-string, a malformed string, or a value `Decimal` cannot hold.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
         from_str(d, super::parse, "a decimal string such as \"12.50\"")
+    }
+
+    /// `Option<Decimal>` as an optional decimal string: `null` (or, with
+    /// `#[serde(default)]`, an absent field) is `None`.
+    pub mod option {
+        use super::*;
+
+        #[derive(Serialize, Deserialize)]
+        #[serde(transparent)]
+        struct Str(#[serde(with = "super")] Decimal);
+
+        /// Serialise `None` as `null`, `Some(d)` as `d`'s decimal string.
+        ///
+        /// # Errors
+        /// The serializer's own.
+        #[allow(clippy::ref_option)]
+        pub fn serialize<S: Serializer>(v: &Option<Decimal>, s: S) -> Result<S::Ok, S::Error> {
+            v.map(Str).serialize(s)
+        }
+
+        /// Deserialise `null` as `None`, a decimal string as `Some`.
+        ///
+        /// # Errors
+        /// As [`deserialize`](super::deserialize).
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
+            Ok(Option::<Str>::deserialize(d)?.map(|s| s.0))
+        }
     }
 
     /// Deserialise a string (never a number) through `parse`.
     pub(crate) fn from_str<'de, D, T>(
         d: D,
-        parse: fn(&str) -> Result<T>,
+        parse: fn(&str) -> crate::Result<T>,
         expecting: &'static str,
     ) -> Result<T, D::Error>
     where
         D: Deserializer<'de>,
     {
         struct StrVisitor<T> {
-            parse: fn(&str) -> Result<T>,
+            parse: fn(&str) -> crate::Result<T>,
             expecting: &'static str,
             marker: PhantomData<T>,
         }

@@ -27,7 +27,7 @@ use rust_decimal::Decimal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct Price(#[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))] Decimal);
+pub struct Price(#[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))] Decimal);
 
 impl Price {
     /// A price of `value` per unit.
@@ -49,9 +49,22 @@ impl From<Decimal> for Price {
     }
 }
 
+/// The price as written (`0.123456`). A formatter precision rounds half away
+/// from zero or pads (`{:.2}` of 0.125 is `0.13`), like [`Amount`](crate::Amount)'s;
+/// width and alignment apply to the whole. Never panics, whatever the value.
+///
+/// ```
+/// use billing::{Decimal, Price};
+/// use rust_decimal::dec;
+///
+/// assert_eq!(format!("{:.2}", Price::new(dec!(0.125))), "0.13");
+/// assert_eq!(format!("{:.4}", Price::new(dec!(0.3))), "0.3000");
+/// assert_eq!(format!("{:>8}", Price::new(dec!(1.5))), "     1.5");
+/// let _ = format!("{:.3}", Price::new(Decimal::MAX)); // no panic
+/// ```
 impl fmt::Display for Price {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
+        crate::decimal::fmt_decimal(f, self.0, "")
     }
 }
 
@@ -77,9 +90,7 @@ impl fmt::Display for Price {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct Percent(
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))] Decimal,
-);
+pub struct Percent(#[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))] Decimal);
 
 impl Percent {
     /// 0 %.
@@ -96,20 +107,55 @@ impl Percent {
     pub const fn value(self) -> Decimal {
         self.0
     }
+
+    /// The percentage a fraction of one states: `0.19` is 19 %. Exact (the
+    /// decimal point moves two places; nothing is rounded).
+    ///
+    /// ```
+    /// use billing::Percent;
+    /// use rust_decimal::dec;
+    ///
+    /// assert_eq!(Percent::from_fraction(dec!(0.19))?, Percent::new(dec!(19)));
+    /// assert_eq!(Percent::from_fraction(dec!(0.009))?.to_string(), "0.9 %");
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::Overflow`](crate::ErrorKind::Overflow) if the percent
+    /// number does not fit a `Decimal`.
+    pub fn from_fraction(fraction: Decimal) -> crate::Result<Self> {
+        let (m, s) = (fraction.mantissa(), fraction.scale());
+        let shifted = if s >= 2 {
+            Decimal::try_from_i128_with_scale(m, s - 2)
+        } else {
+            m.checked_mul(10i128.pow(2 - s))
+                .map_or(Err(rust_decimal::Error::ExceedsMaximumPossibleValue), |m| {
+                    Decimal::try_from_i128_with_scale(m, 0)
+                })
+        };
+        shifted
+            .map(Self)
+            .map_err(|_| crate::ErrorKind::Overflow.into())
+    }
 }
 
-/// `"19 %"`; honours width and alignment (`format!("{:>6}", p)` is `"  19 %"`).
+/// `"19 %"`, normalised (`19.00` prints `19 %`). A precision applies to the
+/// number (rounded half away from zero or padded), width and alignment to the
+/// whole: `format!("{:>8.1}", p)` is `"  19.0 %"`.
 ///
 /// ```
 /// use billing::Percent;
 /// use rust_decimal::dec;
 ///
 /// assert_eq!(format!("{:>6}|", Percent::new(dec!(19))), "  19 %|");
+/// assert_eq!(Percent::new(dec!(19.00)).to_string(), "19 %");
 /// assert_eq!(Percent::new(dec!(0.9)).to_string(), "0.9 %");
+/// assert_eq!(format!("{:.1}", Percent::new(dec!(19))), "19.0 %");
+/// assert_eq!(format!("{:.0}", Percent::new(dec!(7.5))), "8 %");
 /// ```
 impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&alloc::format!("{} %", self.0))
+        crate::decimal::fmt_decimal(f, self.0.normalize(), " %")
     }
 }
 
@@ -128,7 +174,7 @@ impl fmt::Display for Percent {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct UnitPrice {
     price: Price,
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     base_quantity: Decimal,
     unit: Option<String>,
 }
@@ -197,7 +243,7 @@ impl From<Price> for UnitPrice {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Quantity {
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     value: Decimal,
     unit: String,
 }

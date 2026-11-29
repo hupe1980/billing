@@ -47,12 +47,14 @@ assert_eq!(doc.vat_total(), Amount::parse("0.01")?);
 
 `BR-CO-17` and the per-category base rules (`BR-S-08` and siblings) therefore hold by
 construction.
+`vat.tax(base, scale)` is the same reduction for one base, outside a document.
 
 ## The rate is a `Percent`
 
 `Vat::standard(Percent::new(dec!(19)))` is 19 %, as BT-152 states it; a bare `Decimal`
 does not compile, so `0.19` can never be mistaken for 19 %, and Corsica's 0.9 % is
-`Percent::new(dec!(0.9))`. Rates are normalised (`19.00` → `19`).
+`Percent::new(dec!(0.9))`. Rates are normalised (`19.00` → `19`). A rate stored as a
+fraction is `Percent::from_fraction(dec!(0.19))`.
 
 ## Constructors, and the ten categories
 

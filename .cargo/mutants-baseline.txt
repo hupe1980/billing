@@ -13,7 +13,7 @@
 # Every entry is an equivalent mutant: no input distinguishes it from the original.
 src/amount.rs: replace < with <= in Rounding::div  # n == 0 gives q == 0, and 0.wrapping_neg() == 0: the sign branch is irrelevant at zero
 src/amount.rs: replace < with <= in <impl fmt::Display for Amount<P>>::fmt  # at shown == P the divisor is 10^0 = 1, so mag and kept are unchanged
-src/decimal.rs: replace < with <= in ratio_units  # q == 0 is refused with DivisionByZero above, so q <= 0 and q < 0 agree (moved from vat::units_ratio, spec 027)
+src/decimal.rs: replace < with <= in ratio_units  # equivalent: only m == 0 differs, and a zero numerator returns 0 early while a zero denominator is DivisionByZero
 src/decimal.rs: replace serde_str::from_str::<impl Visitor<'_> for StrVisitor<T>>::expecting -> fmt::Result with Ok(Default::default())  # only serde's diagnostic text changes; by policy no test asserts message text (the error kind and refusal are unchanged)
 src/document.rs: replace < with <= in settle  # minimum: when f(x) == target the upward loop adds one unit, and the downward loop (f(x − unit) >= target) takes it back; the result is the same minimal x
 src/document.rs: replace > with >= in settle  # maximum: mirror of the minimum — the upward loop restores the unit the downward loop took at f(x) == target
@@ -21,7 +21,7 @@ src/split.rs: replace < with <= in row  # `negative` only signs the extra units;
 src/split.rs: replace * with / in split_matrix  # `sign` is ±1, and x / ±1 == x * ±1
 src/tariff.rs: replace > with >= in packages  # the downward loop may take one package too many; the upward loop (mul(n + 1) <= q) restores n
 src/tariff.rs: replace > with >= in packages  # (second `>` of the same condition) same: over-decrement restored by the upward loop
-src/tariff.rs: replace && with || in packages  # the downward loop runs on to n == 0; the upward loop then climbs back to ⌊q/size⌋
-src/tariff.rs: replace += with -= in packages  # upward-correction body is unreachable: Decimal division rounds monotonically, so after the downward loop n == ⌊q/size⌋ and mul(n + 1) > q on entry
-src/tariff.rs: replace += with *= in packages  # same unreachable body as the `-=` entry (the loop guard is mutation-tested: `<=` → `>` times out)
 src/meter.rs: replace > with >= in lowest_terms  # equivalent: the gcd is 1 at the only point where the operators differ, and dividing numerator and denominator by 1 changes nothing (the gcd cannot be 0: the denominator is positive)
+src/decimal.rs: replace < with > in ratio_units  # equivalent: flips the sign test of numerator and denominator alike, and the result sign is n_neg == q_neg; zero returns early or is DivisionByZero
+src/wide.rs: replace | with ^ in U256::shl1_with  # equivalent: after `<< 1` the low bit is 0, so `| carry` and `^ carry` agree
+src/wide.rs: replace | with ^ in U256::to_u128  # equivalent: `hi << 64` and `lo` occupy disjoint bits

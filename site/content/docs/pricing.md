@@ -304,7 +304,7 @@ let (mut state, mut billed) = (Billed::Nothing, Vec::new());
 for to in [dec!(0.4), dec!(0.8), dec!(1.2)] {
     let (lines, next) = t.increment_lines(state, to, s, "energy", "KWH")?;
     let doc = Document::builder(Currency::EUR, s).lines(lines).build()?;
-    billed.push(doc.line_total().to_decimal());
+    billed.push(s.decimal(doc.line_total())?);
     state = next;
 }
 // round(0.006) − 0, round(0.012) − round(0.006), round(0.018) − round(0.012):

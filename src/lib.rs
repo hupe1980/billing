@@ -19,9 +19,12 @@ mod split;
 mod tariff;
 mod terms;
 mod vat;
+mod wide;
 
 pub use amount::{Amount, AmountScale, Rounding};
 pub use currency::Currency;
+#[cfg(feature = "serde")]
+pub use decimal::serde_str as decimal_str;
 pub use document::{Basis, Bound, BoundKind, Document, DocumentBuilder};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use line::{

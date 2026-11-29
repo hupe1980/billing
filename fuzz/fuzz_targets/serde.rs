@@ -19,11 +19,11 @@ use core::fmt::Debug;
 
 use billing::{
     Adjust, AdjustmentKind, Advance, Aggregation, Amount, AmountScale, Basis, Billed, Bound,
-    BoundKind, CashRounding, Credit, CreditApplication, CreditPlacement, Currency, Document,
-    DocumentAdjustment, EarlyPaymentDiscount, Exemption, FeeTotal, InterestSegment, Line,
-    LineAdjustment, Meter, PackageRounding, Payment, Percent, Percentile, Piece, Price, Quantity,
-    Rounding, Sample, SeriesTotal, Tariff, TaxCategory, Tier, Tiers, TransactionFee,
-    UnitConversion, UnitPrice, Usage, Vat, VatAccounting, VatGroup,
+    BoundKind, CashRounding, Credit, CreditPlacement, Currency, Document, DocumentAdjustment,
+    EarlyPaymentDiscount, Exemption, FeeTotal, InterestSegment, Line, LineAdjustment, Meter,
+    PackageRounding, Payment, Percent, Percentile, Piece, Price, Quantity, Rounding, Sample,
+    SeriesTotal, Tariff, TaxCategory, Tier, Tiers, TransactionFee, UnitConversion, UnitPrice,
+    Usage, Vat, VatAccounting,
 };
 use libfuzzer_sys::fuzz_target;
 use serde::{Serialize, de::DeserializeOwned};
@@ -90,7 +90,6 @@ fuzz_target!(|data: &[u8]| {
     roundtrip::<TaxCategory>(data);
     roundtrip::<Exemption>(data);
     roundtrip::<Vat>(data);
-    roundtrip::<VatGroup>(data);
     // Lines and adjustments.
     roundtrip::<AdjustmentKind>(data);
     roundtrip::<Adjust>(data);
@@ -107,7 +106,6 @@ fuzz_target!(|data: &[u8]| {
     roundtrip::<VatAccounting>(data);
     roundtrip::<CreditPlacement>(data);
     roundtrip::<Credit>(data);
-    roundtrip::<CreditApplication>(data);
     roundtrip::<EarlyPaymentDiscount>(data);
     roundtrip::<InterestSegment>(data);
     // Documents: also equal to a rebuild from their own inputs.

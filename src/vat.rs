@@ -463,8 +463,25 @@ impl Vat {
         (self.category, self.rate_percent)
     }
 
-    /// `round(base × rate / 100)` at `scale`, once, exactly.
-    pub(crate) fn tax_on(&self, base: Amount, scale: AmountScale) -> Result<Amount> {
+    /// The tax on `base` at `scale`: `round(base × rate / 100)`, once, exactly
+    /// — what a document with this one VAT group derives (BR-CO-17). For a
+    /// gross price, use [`split_gross`].
+    ///
+    /// ```
+    /// use billing::{Amount, AmountScale, Percent, Vat};
+    /// use rust_decimal::dec;
+    ///
+    /// let vat = Vat::standard(Percent::new(dec!(19)))?;
+    /// let tax = vat.tax(Amount::parse("10.02629")?, AmountScale::EN16931)?;
+    /// assert_eq!(tax, Amount::parse("1.90")?); // 1.9049951, rounded once
+    /// assert_eq!(Vat::zero_rated().tax(Amount::parse("100")?, AmountScale::EN16931)?, Amount::ZERO);
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::ScaleMismatch`] for a scale above 5 decimals;
+    /// [`ErrorKind::Overflow`] if the tax does not fit.
+    pub fn tax(&self, base: Amount, scale: AmountScale) -> Result<Amount> {
         reduce_exact(
             &[base.to_decimal(), self.rate_percent],
             &[Decimal::ONE_HUNDRED],
@@ -477,7 +494,7 @@ impl Vat {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VatRepr {
     category: TaxCategory,
-    #[serde(with = "crate::decimal::serde_str")]
+    #[serde(with = "crate::decimal_str")]
     rate_percent: Decimal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exemption: Option<Exemption>,
@@ -506,8 +523,16 @@ impl From<Vat> for VatRepr {
 /// (BT-116) and tax (BT-117). Derived by [`Document`](crate::Document) (or
 /// [`EarlyPaymentDiscount::vat_correction`](crate::EarlyPaymentDiscount::vat_correction));
 /// read-only.
+///
+/// It serialises (a report to emit) but does **not** deserialise: a group read
+/// from outside would be a tax nobody derived. Rebuild the [`Document`](crate::Document)
+/// from its inputs instead.
+///
+/// ```compile_fail
+/// let _: billing::VatGroup = serde_json::from_str("{}").unwrap();
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct VatGroup {
     vat: Vat,
     taxable_base: Amount,
@@ -569,11 +594,11 @@ impl VatGroup {
 /// the two re-add to `gross` exactly.
 ///
 /// ```
-/// use billing::{AmountScale, Percent, Vat, split_gross};
+/// use billing::{Amount, AmountScale, Percent, Vat, split_gross};
 /// use rust_decimal::dec;
 ///
 /// let (net, tax) = split_gross(dec!(9.99), &Vat::standard(Percent::new(dec!(19)))?, AmountScale::EN16931)?;
-/// assert_eq!((net.to_string().as_str(), tax.to_string().as_str()), ("8.39000", "1.60000"));
+/// assert_eq!((net, tax), (Amount::parse("8.39")?, Amount::parse("1.60")?));
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///
@@ -609,20 +634,26 @@ pub(crate) fn reduce_exact(num: &[Decimal], den: &[Decimal], scale: AmountScale)
 
 /// [`reduce_exact`] as a count of `10^-decimals` units.
 pub(crate) fn units_exact(num: &[Decimal], den: &[Decimal], scale: AmountScale) -> Result<i128> {
+    use crate::wide::U256;
     let overflow = || Error::from(ErrorKind::Overflow);
-    let product = |ds: &[Decimal]| -> Result<(i128, u32)> {
-        let mut m: i128 = 1;
-        let mut s: u32 = 0;
+    // Mantissas multiply in 256 bits: a 28-digit quantity times a 12-digit
+    // price is ~2^133 although the reduced value is small.
+    let product = |ds: &[Decimal]| -> Result<(crate::decimal::Wide, u32)> {
+        let (mut neg, mut m, mut s) = (false, U256::from_u128(1), 0u32);
         for d in ds {
             let d = d.normalize();
-            m = m.checked_mul(d.mantissa()).ok_or_else(overflow)?;
-            s += d.scale();
+            neg ^= d.is_sign_negative() && !d.is_zero();
+            m = m
+                .checked_mul(U256::from_u128(d.mantissa().unsigned_abs()))
+                .ok_or_else(overflow)?;
+            s = s.checked_add(d.scale()).ok_or_else(overflow)?;
         }
-        Ok((m, s))
+        Ok(((neg, m), s))
     };
-    let (n, ns) = product(num)?;
-    let (q, qs) = product(den)?;
-    units_ratio((n, ns), (q, qs), scale)
+    let n = product(num)?;
+    let q = product(den)?;
+    let decimals = scale.check()?;
+    crate::decimal::ratio_units_wide(n, q, u32::from(decimals), scale.rounding)
 }
 
 /// `round((n / 10^ns) / (q / 10^qs))` in units of `10^-decimals`, exactly:

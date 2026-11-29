@@ -437,7 +437,11 @@ pub enum Location {
     Weight(usize),
     /// The minimum or maximum bound at this index, in builder call order.
     Bound(usize),
-    /// The [`Payment`](crate::Payment) at this index of the payment list.
+    /// The [`Payment`](crate::Payment) at this index **in builder call order**
+    /// ([`payment`](crate::DocumentBuilder::payment) and
+    /// [`payments`](crate::DocumentBuilder::payments) append), which is also its
+    /// index in [`Document::payments`](crate::Document::payments): map it back
+    /// to your own payment ids by that order.
     Payment(usize),
     /// The reading at this index of the samples given to an aggregation.
     Sample(usize),

@@ -19,8 +19,8 @@ It is arithmetic only: no invoice header, no code lists, no XML.
 
 ```toml
 [dependencies]
-billing = "0.16"
-# billing = { version = "0.16", features = ["serde"] }
+billing = "0.17"
+# billing = { version = "0.17", features = ["serde"] }
 rust_decimal = { version = "1.43", features = ["macros"] } # for `dec!`
 ```
 
@@ -37,12 +37,28 @@ let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
     .lines(pieces.into_iter().flat_map(|p| p.into_lines("energy", "KWH")))
     .apportion(AdjustmentKind::Allowance, "10 % loyalty", Adjust::Percent(Percent::new(dec!(10))))
     .build()?;
-assert_eq!(format!("{:.2} {:.2} {:.2}", doc.tax_exclusive_total(), doc.vat_total(), doc.payable()), "38.25 7.27 45.52");
+let s = doc.scale();
+assert_eq!(s.decimal(doc.vat_total())?.to_string(), "7.27");
+assert_eq!(s.decimal(doc.payable())?.to_string(), "45.52"); // exactly as emitted
+assert_eq!(s.minor_units(doc.payable())?, 4552);              // cents, for a payment API
 # Ok::<(), billing::Error>(())
 ```
 
 150 kWh rate to 42.50; the 10 % allowance (4.25) lowers the VAT base, so VAT is
 38.25 × 19 % = 7.2675, rounded once to 7.27.
+
+## Taking amounts out
+
+The document's `AmountScale` hands every amount out as the document states it, and
+lends its rounding to your own arithmetic:
+
+| You need | Call | |
+|---|---|---|
+| `97.47`, to render or hash | `scale.decimal(amount)` | exact or refused |
+| `9747` cents | `scale.minor_units(amount)` | exact or refused |
+| your value rounded like the document | `scale.round(x)` | once, to exactly the scale |
+| amount × factor ÷ divisor | `scale.reduce_ratio(&[a, b], &[c])` | exact, once, never panics |
+| the VAT of one base | `vat.tax(base, scale)` | BR-CO-17 |
 
 ## Derived once, per VAT group
 
@@ -62,7 +78,7 @@ let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
     .apportion(AdjustmentKind::Allowance, "10 % discount", Adjust::Percent(Percent::new(dec!(10))))
     .build()?;
 assert_eq!(doc.vat_groups().len(), 2);
-assert_eq!(doc.vat_total().to_string(), "74.70000"); // 360 × 19 % + 90 × 7 %
+assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "74.70"); // 360 × 19 % + 90 × 7 %
 assert_eq!(doc.negated().payable(), -doc.payable()); // a credit note is the exact negative
 # Ok::<(), billing::Error>(())
 ```
@@ -92,7 +108,7 @@ assert_eq!(shares.iter().map(Document::tax_inclusive_total).sum::<Amount>(), wat
 
 ## Features
 
-- [Amounts](https://hupe1980.github.io/billing/docs/amounts/): `Amount<P>` (fixed-point `i64`), `Price`, `AmountScale`, four sign-symmetric `Rounding` modes, strict parsing.
+- [Amounts](https://hupe1980.github.io/billing/docs/amounts/): `Amount<P>` (fixed-point `i64`), `Price`, `AmountScale` (reduce, export, round, exact ratios), four sign-symmetric `Rounding` modes, strict parsing.
 - [Pricing](https://hupe1980.github.io/billing/docs/pricing/): `Tariff` (per unit, graduated, volume, package), `rate_series`, `rate_by_key`, `TransactionFee`, progressive billing with `Billed`.
 - [Metering](https://hupe1980.github.io/billing/docs/metering/): `Aggregation`, `Meter`, `UnitConversion`, exact `Usage` (averages stay fractions), `nearest_rank` percentiles.
 - [VAT breakdown](https://hupe1980.github.io/billing/docs/vat-breakdown/): `Vat` constructors that enforce each category's rules; BG-23 groups.
@@ -144,12 +160,15 @@ Neither crate is a dependency of `billing`.
 - **MSRV** Rust 1.85 (edition 2024).
 - **`#![no_std]`** with `alloc`; no I/O.
 - **Features**: `serde` (off by default). Amounts and decimals serialise as strings;
-  JSON numbers are refused. A `Document` serialises its inputs only.
+  JSON numbers are refused. A `Document` serialises its inputs only; derived reports
+  (`VatGroup`, `CreditApplication`) serialise but never deserialise. For your own
+  `Decimal` fields use `#[serde(with = "billing::decimal_str")]`: a bare `Decimal`
+  follows `rust_decimal`'s serde, which accepts JSON numbers.
 - **Dependencies**: `rust_decimal` ≥ 1.43 and optional `serde`.
 
-## Migrating from 0.15
+## Migrating
 
-0.16 is a breaking release: see the
+0.17 and 0.16 are breaking releases: see the
 [migration guide](https://hupe1980.github.io/billing/docs/migrating/) and the
 [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
 
