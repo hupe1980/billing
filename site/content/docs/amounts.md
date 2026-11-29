@@ -59,14 +59,16 @@ Display rounding is presentation only; reduce emitted or summed amounts with
 ## No multiplication on `Amount`
 
 There is no `Amount × Decimal` or `Amount ÷ Decimal`: both would hide a rounding.
-Multiply `Decimal`s, then reduce **once**:
+`reduce_ratio` multiplies and divides exactly (a 256-bit intermediate) and rounds
+**once**; it never panics, where `Decimal`'s `*` panics on overflow and rounds past
+28 digits:
 
 ```rust
 use billing::{Amount, AmountScale};
 use rust_decimal::dec;
 
-// 10.02629 × 0.19 = 1.9049951 → 1.90.
-let tax: Amount = AmountScale::EN16931.reduce(dec!(10.02629) * dec!(0.19))?;
+// 10.02629 × 19 / 100 = 1.9049951 → 1.90.
+let tax: Amount = AmountScale::EN16931.reduce_ratio(&[dec!(10.02629), dec!(19)], &[dec!(100)])?;
 assert_eq!(tax, Amount::parse("1.90")?);
 
 // Rounding to five decimals first gives 1.90500, which then rounds to 1.91.
@@ -84,6 +86,7 @@ this way, from its exact value.
 | `+`, `-`, `+=`, `-=`, unary `-`, `Sum` | **panics** |
 | `checked_add`, `checked_sub`, `checked_neg`, `checked_abs`, `checked_sum` | `Err(Overflow)` |
 | `parse`, `from_decimal`, `from_decimal_rounded`, `round_to`, `round_to_increment`, `rescale`, `exact`, `split` | `Err`, never a panic |
+| `AmountScale::reduce`, `reduce_ratio`, `round`, `decimal`, `minor_units` | `Err`, never a panic |
 
 Use the `checked_*` family for anything fed by untrusted input.
 
@@ -106,6 +109,8 @@ assert_eq!(r(dec!(-2.341), Rounding::AwayFromZero)?, "-2.35");
 
 There is no floor or ceiling: with a sign-symmetric mode a credit rounds exactly like
 the mirrored debit, which is what makes [`Document::negated`](../corrections/) exact.
+`Rounding::round(x, dp)` applies a mode to a bare `Decimal` with the engine's own
+arithmetic.
 
 ## `AmountScale`
 
@@ -124,6 +129,28 @@ assert_eq!(whole_yen.reduce::<5>(dec!(1234.5))?, Amount::parse("1235")?);
 // More decimals than the engine's precision is refused.
 assert_eq!(AmountScale::new(6, Rounding::HalfEven).unwrap_err().kind(), &ErrorKind::ScaleMismatch);
 ```
+
+## Taking amounts out {#export}
+
+A document's amounts are `Amount<5>` values that fit its scale. Take them out through
+the scale, so what you render, hash or pay is what the document states:
+
+```rust
+use billing::{Amount, AmountScale};
+use rust_decimal::dec;
+
+let s = AmountScale::EN16931;
+let total = Amount::<5>::parse("97.47")?;
+assert_eq!(s.decimal(total)?.to_string(), "97.47"); // exactly the scale's decimals
+assert_eq!(s.minor_units(total)?, 9747);             // cents
+assert!(s.decimal(Amount::<5>::parse("97.471")?).is_err()); // never rounded on the way out
+
+// Your own derived value, rounded as the document rounds.
+assert_eq!(s.round(dec!(-2.345))?.to_string(), "-2.35");
+```
+
+The text of `decimal` is canonical (`-` for negatives, the scale's decimals, no `+` or
+exponent), so it is the form to hash.
 
 ## Narrowing an `Amount`
 
@@ -201,8 +228,13 @@ assert_eq!(NOK.to_string(), "NOK");
 
 ## Serialisation
 
-With the `serde` feature, `Amount`, `Price` and every `Decimal` field serialise as
-decimal **strings** in the `parse` grammar; JSON numbers are refused.
+With the `serde` feature, `Amount`, `Price` and every `Decimal` field of the crate
+serialise as decimal **strings** in the `parse` grammar; JSON numbers are refused.
+Derived reports (`VatGroup`, `CreditApplication`) serialise but do not deserialise.
+
+For your own `Decimal` fields, `#[serde(with = "billing::decimal_str")]` (and
+`billing::decimal_str::option`) applies the same rule. A bare `Decimal` follows
+`rust_decimal`'s serde, which accepts JSON numbers.
 
 ```rust
 use billing::Amount;

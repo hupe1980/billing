@@ -73,7 +73,7 @@ pub enum Basis {
 ///     .line(Line::fixed("usage", dec!(3.10)))
 ///     .bound(Bound::minimum(Basis::Gross, dec!(5.18), "minimum charge"))
 ///     .build()?;
-/// assert_eq!(doc.tax_inclusive_total().to_string(), "5.18000");
+/// assert_eq!(doc.scale().decimal(doc.tax_inclusive_total())?.to_string(), "5.18");
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///
@@ -92,15 +92,15 @@ pub enum Basis {
 ///     .bound(Bound::minimum(Basis::Net, dec!(1000), "commitment true-up"))
 ///     .credit(Credit::before_tax("prepaid credit", dec!(100)))
 ///     .build()?;
-/// assert_eq!(doc.line_net(1).to_string(), "400.00000"); // the top-up
-/// assert_eq!(doc.tax_exclusive_total().to_string(), "900.00000");
+/// assert_eq!(doc.scale().decimal(doc.line_net(1))?.to_string(), "400.00"); // the top-up
+/// assert_eq!(doc.scale().decimal(doc.tax_exclusive_total())?.to_string(), "900.00");
 /// # Ok::<(), billing::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bound {
     kind: BoundKind,
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     amount: Decimal,
     basis: Basis,
     description: String,
@@ -272,7 +272,7 @@ impl DocumentBuilder {
     ///     .apportion(AdjustmentKind::Allowance, "10 % discount", Adjust::Percent(Percent::new(dec!(10))))
     ///     .build()?;
     /// assert_eq!(doc.adjustments().len(), 2); // one per VAT group
-    /// assert_eq!(doc.vat_total().to_string(), "74.70000"); // 360 × 19 % + 90 × 7 %
+    /// assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "74.70"); // 360 × 19 % + 90 × 7 %
     /// # Ok::<(), billing::Error>(())
     /// ```
     pub fn apportion(
@@ -322,8 +322,8 @@ impl DocumentBuilder {
     ///     .line(Line::fixed("reduced", dec!(100)).with_vat(Vat::standard(Percent::new(dec!(7)))?))
     ///     .credit(Credit::before_tax("contract credit", dec!(50)))
     ///     .build()?;
-    /// assert_eq!(doc.vat_total().to_string(), "74.70000"); // 360 × 19 % + 90 × 7 %
-    /// assert_eq!(doc.credit_applications()[0].applied.to_string(), "50.00000");
+    /// assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "74.70"); // 360 × 19 % + 90 × 7 %
+    /// assert_eq!(doc.scale().decimal(doc.credit_applications()[0].applied)?.to_string(), "50.00");
     /// # Ok::<(), billing::Error>(())
     /// ```
     pub fn credit(mut self, credit: Credit) -> Self {
@@ -346,8 +346,8 @@ impl DocumentBuilder {
     ///     .payment(Payment::Advance(Advance { vat: v19, net: dec!(300), tax: dec!(57) }))
     ///     .payment(Payment::Gross { description: "transfer".into(), amount: dec!(100) })
     ///     .build()?;
-    /// assert_eq!(doc.prepaid().to_string(), "457.00000");
-    /// assert_eq!(doc.payable().to_string(), "733.00000");
+    /// assert_eq!(doc.scale().decimal(doc.prepaid())?.to_string(), "457.00");
+    /// assert_eq!(doc.scale().decimal(doc.payable())?.to_string(), "733.00");
     /// # Ok::<(), billing::Error>(())
     /// ```
     pub fn payment(mut self, payment: Payment) -> Self {
@@ -793,7 +793,7 @@ fn derive(
     let mut out_groups = Vec::with_capacity(groups.len());
     let mut vat_total = Amount::ZERO;
     for (k, (vat, base)) in groups.into_values().enumerate() {
-        let computed = vat.tax_on(base, scale)?;
+        let computed = vat.tax(base, scale)?;
         let tax = match partition {
             None => computed,
             Some(p) => {
@@ -912,7 +912,7 @@ fn settle(inp: &Inputs<'_>, d: &Derived, b: &Bound) -> Result<Option<Decimal>> {
         let net = base_value.checked_add(x)?;
         match (&b.vat, b.basis) {
             (Some(v), Basis::Gross) => {
-                let tax = v.tax_on(group_base.checked_add(x)?, scale)?;
+                let tax = v.tax(group_base.checked_add(x)?, scale)?;
                 net.checked_add(tax)?.checked_sub(group_tax)
             }
             _ => Ok(net),
@@ -976,9 +976,9 @@ fn settle(inp: &Inputs<'_>, d: &Derived, b: &Bound) -> Result<Option<Decimal>> {
 ///     .line(Line::new("energy", Quantity::new(dec!(1000), "KWH"), UnitPrice::new(Price::new(dec!(0.30)))))
 ///     .adjustment(DocumentAdjustment::allowance("loyalty", dec!(10)))
 ///     .build()?;
-/// assert_eq!(doc.tax_exclusive_total().to_string(), "290.00000");
-/// assert_eq!(doc.vat_total().to_string(), "55.10000");
-/// assert_eq!(doc.payable().to_string(), "345.10000");
+/// assert_eq!(doc.scale().decimal(doc.tax_exclusive_total())?.to_string(), "290.00");
+/// assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "55.10");
+/// assert_eq!(doc.scale().decimal(doc.payable())?.to_string(), "345.10");
 /// # Ok::<(), billing::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -1051,8 +1051,12 @@ impl Document {
         &self.lines
     }
 
-    /// The bounds (default VAT filled in). Their settled lines are the last
-    /// [`bound_lines`](Self::bound_lines) of [`lines`](Self::lines).
+    /// The bounds (default VAT filled in), **minimum first** (so builder order
+    /// never changes the document). Their settled lines are the last
+    /// [`bound_lines`](Self::bound_lines) of [`lines`](Self::lines). A
+    /// [`Location::Bound`] names a bound's index in the builder that raised it;
+    /// after [`into_builder`](Self::into_builder) or a serde round trip that
+    /// builder holds them in this order.
     #[must_use]
     pub fn bounds(&self) -> &[Bound] {
         &self.bounds
@@ -1118,8 +1122,8 @@ impl Document {
     ///     .payment(Payment::Advance(Advance { vat: v19, net: dec!(300), tax: dec!(57) }))
     ///     .build()?;
     /// let residual = doc.residual_vat()?;
-    /// assert_eq!(residual[0].taxable_base().to_string(), "700.00000");
-    /// assert_eq!(residual[0].tax().to_string(), "133.00000");
+    /// assert_eq!(doc.scale().decimal(residual[0].taxable_base())?.to_string(), "700.00");
+    /// assert_eq!(doc.scale().decimal(residual[0].tax())?.to_string(), "133.00");
     /// # Ok::<(), billing::Error>(())
     /// ```
     ///
@@ -1299,14 +1303,21 @@ impl Document {
                 let Some(mut expected) = expected else {
                     return true;
                 };
+                // An expectation past Decimal's range cannot be shown to hold
+                // R120, so the line is reported (never a panic).
                 for (a, r) in l.adjustments().iter().zip(&self.line_adjustments[*i]) {
                     let r = r.to_decimal();
-                    expected = match a.kind() {
-                        crate::AdjustmentKind::Charge => expected + r,
-                        crate::AdjustmentKind::Allowance => expected - r,
+                    let next = match a.kind() {
+                        crate::AdjustmentKind::Charge => expected.checked_add(r),
+                        crate::AdjustmentKind::Allowance => expected.checked_sub(r),
                     };
+                    let Some(next) = next else { return true };
+                    expected = next;
                 }
-                (self.nets[*i].to_decimal() - expected).abs() > SLACK
+                self.nets[*i]
+                    .to_decimal()
+                    .checked_sub(expected)
+                    .is_none_or(|d| d.abs() > SLACK)
             })
             .map(|(i, _)| i)
             .collect()

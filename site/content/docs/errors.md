@@ -59,7 +59,7 @@ Every index is **0-based** — the position in your slice or builder call order 
 | `Tier(3)` | `tier 3` | the fourth tier |
 | `Weight(4)` | `weight 4` | the fifth split weight |
 | `Bound(0)` | `bound 0` | the first `Bound` given to the builder |
-| `Payment(1)` | `payment 1` | the second `Payment` given to the builder |
+| `Payment(1)` | `payment 1` | the second `Payment` given to the builder (`doc.payments()[1]`) |
 | `Sample(2)` | `sample 2` | the third reading given to an [aggregation](../metering/) |
 | `Credit(0)` | `credit 0` | the first `Credit` given to the builder |
 | `Transaction(3)` | `transaction 3` | the fourth amount given to [`TransactionFee::rate`](../pricing/#transaction-fees-transactionfee) |

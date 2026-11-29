@@ -76,12 +76,16 @@ fn tier_error(e: TierError) -> Error {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tier {
-    #[cfg_attr(feature = "serde", serde(with = "opt_dec"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str::option"))]
     up_to: Option<Decimal>,
     unit_price: Price,
     #[cfg_attr(
         feature = "serde",
-        serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            with = "crate::decimal_str::option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     flat: Option<Decimal>,
 }
@@ -357,7 +361,7 @@ pub enum Tariff {
     /// measured quantity.
     Package {
         /// Units per package, > 0.
-        #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
         size: Decimal,
         /// Price per package, ≥ 0.
         price: Price,
@@ -388,14 +392,22 @@ pub struct Piece {
     /// The tier's flat fee, if non-zero, signed like the rated quantity.
     #[cfg_attr(
         feature = "serde",
-        serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            with = "crate::decimal_str::option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub flat: Option<Decimal>,
     /// For a package tariff, the measured (unrounded) quantity, as its decimal
     /// reading ([`Usage::to_decimal`]).
     #[cfg_attr(
         feature = "serde",
-        serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            with = "crate::decimal_str::option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub measured: Option<Decimal>,
 }
@@ -584,15 +596,16 @@ fn packages(q: Decimal, size: Decimal, rounding: PackageRounding) -> Result<Deci
     }
     let over = || Error::from(ErrorKind::Overflow);
     let mul = |n: Decimal| exact_mul(n, size).ok_or_else(over);
+    let inc = |n: Decimal| n.checked_add(Decimal::ONE).ok_or_else(over);
     let mut n = q.checked_div(size).ok_or_else(over)?.trunc();
     while n > Decimal::ZERO && mul(n)? > q {
-        n -= Decimal::ONE;
+        n = n.checked_sub(Decimal::ONE).ok_or_else(over)?;
     }
-    while mul(n + Decimal::ONE)? <= q {
-        n += Decimal::ONE;
+    while mul(inc(n)?)? <= q {
+        n = inc(n)?;
     }
     if rounding == PackageRounding::Up && mul(n)? < q {
-        n += Decimal::ONE;
+        n = inc(n)?;
     }
     Ok(n.normalize())
 }
@@ -603,11 +616,11 @@ fn packages(q: Decimal, size: Decimal, rounding: PackageRounding) -> Result<Deci
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SeriesTotal {
     /// Σ qᵢ, exact.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub quantity: Decimal,
     /// Σ qᵢ·pᵢ, exact. This, not `quantity × average_price`, is the net: the
     /// document reduces it once.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub net: Decimal,
     /// `|net / quantity|` (to `Decimal`'s 28 digits; 0 for an empty series): the
     /// stated BT-146, never negative (BR-27). When the average itself is negative
@@ -644,9 +657,10 @@ pub fn rate_series(intervals: impl IntoIterator<Item = (Decimal, Price)>) -> Res
         if q.is_zero() {
             continue;
         }
-        let amount = q.checked_mul(p.value()).ok_or(ErrorKind::Overflow)?;
-        net = net.checked_add(amount).ok_or(ErrorKind::Overflow)?;
-        quantity = quantity.checked_add(q).ok_or(ErrorKind::Overflow)?;
+        // Exact or refused: `checked_*` would round past 28 digits.
+        let amount = exact_mul(q, p.value()).ok_or(ErrorKind::Overflow)?;
+        net = exact_add(net, amount).ok_or(ErrorKind::Overflow)?;
+        quantity = exact_add(quantity, q).ok_or(ErrorKind::Overflow)?;
     }
     let average = if quantity.is_zero() {
         if !net.is_zero() {
@@ -791,18 +805,26 @@ pub struct TransactionFee {
     /// Percent of each transaction's magnitude, `0..=100`.
     pub percent: Percent,
     /// Fixed fee per charged transaction, ≥ 0.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub fixed: Decimal,
     /// Least fee magnitude per charged transaction, ≥ 0.
     #[cfg_attr(
         feature = "serde",
-        serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            with = "crate::decimal_str::option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub min: Option<Decimal>,
     /// Greatest fee magnitude per charged transaction, ≥ 0 and ≥ `min`.
     #[cfg_attr(
         feature = "serde",
-        serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            with = "crate::decimal_str::option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub max: Option<Decimal>,
     /// How many transactions, from the first, are not charged.
@@ -813,11 +835,11 @@ pub struct TransactionFee {
 #[derive(serde::Deserialize)]
 struct RawFee {
     percent: Percent,
-    #[serde(default, with = "crate::decimal::serde_str")]
+    #[serde(default, with = "crate::decimal_str")]
     fixed: Decimal,
-    #[serde(default, with = "opt_dec")]
+    #[serde(default, with = "crate::decimal_str::option")]
     min: Option<Decimal>,
-    #[serde(default, with = "opt_dec")]
+    #[serde(default, with = "crate::decimal_str::option")]
     max: Option<Decimal>,
     #[serde(default)]
     free_transactions: u32,
@@ -954,11 +976,11 @@ pub struct FeeTotal {
     /// The amounts charged (after the free ones).
     pub charged: u64,
     /// Σ charged amounts, exact.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub base: Decimal,
     /// Σ per-transaction fees, exact and signed: the net the document rounds
     /// once.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub fee: Decimal,
 }
 
@@ -1321,29 +1343,6 @@ pub fn nearest_rank(values: &mut [Decimal], p: Percentile) -> Option<Decimal> {
     // 1 ≤ rank ≤ n because 1 ≤ p ≤ 100 and n ≥ 1.
     #[allow(clippy::cast_possible_truncation)]
     values.get(rank as usize - 1).copied()
-}
-
-#[cfg(feature = "serde")]
-mod opt_dec {
-    //! `Option<Decimal>` as an optional decimal string.
-
-    use rust_decimal::Decimal;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    #[serde(transparent)]
-    struct Str(#[serde(with = "crate::decimal::serde_str")] Decimal);
-
-    #[allow(clippy::ref_option)]
-    pub(super) fn serialize<S: Serializer>(v: &Option<Decimal>, s: S) -> Result<S::Ok, S::Error> {
-        v.map(Str).serialize(s)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<Option<Decimal>, D::Error> {
-        Ok(Option::<Str>::deserialize(d)?.map(|s| s.0))
-    }
 }
 
 #[cfg(test)]

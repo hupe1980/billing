@@ -85,7 +85,7 @@ fn check_basis(
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LineAdjustment {
     kind: AdjustmentKind,
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     amount: Decimal,
     #[cfg_attr(
         feature = "serde",
@@ -231,7 +231,7 @@ impl LineAdjustment {
 pub struct DocumentAdjustment {
     kind: AdjustmentKind,
     description: String,
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     amount: Decimal,
     #[cfg_attr(
         feature = "serde",
@@ -410,7 +410,7 @@ pub struct Line {
         feature = "serde",
         serde(
             default,
-            with = "codec::opt_dec",
+            with = "crate::decimal_str::option",
             skip_serializing_if = "Option::is_none"
         )
     )]
@@ -480,7 +480,7 @@ impl Line {
     /// let line = Line::from_usage("average seats", mean, "C62", UnitPrice::new(Price::new(dec!(0.015))));
     /// assert_eq!(line.exact_quantity(), Some((dec!(1), dec!(3))));
     /// let doc = Document::builder(Currency::EUR, AmountScale::EN16931).line(line).build()?;
-    /// assert_eq!(doc.line_total().to_string(), "0.01000"); // the 28-digit reading would bill 0.00
+    /// assert_eq!(doc.scale().decimal(doc.line_total())?.to_string(), "0.01"); // the 28-digit reading would bill 0.00
     /// # Ok::<(), billing::Error>(())
     /// ```
     #[must_use]
@@ -744,7 +744,9 @@ impl Line {
     /// ```
     ///
     /// # Errors
-    /// As the line's build checks, and as [`split_matrix`].
+    /// As the line's build checks, and as [`split_matrix`]. A check on the line
+    /// itself is located as line 0 (`Location::Line(0)`,
+    /// `Location::LineAdjustment { line: 0, .. }`): the line being segmented.
     pub fn segments(&self, weights: &[Decimal], scale: AmountScale) -> Result<Vec<Line>> {
         let leaves = self.leaves(scale)?;
         let rows = split_matrix(&leaves, weights, scale.decimals)?;
@@ -768,7 +770,7 @@ pub enum Adjust {
     Percent(Percent),
     /// A fixed amount (fitting the scale), split across the groups by their
     /// bases, exactly (largest remainder).
-    Fixed(#[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))] Decimal),
+    Fixed(#[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))] Decimal),
 }
 
 /// One [`DocumentAdjustment`] per VAT group among the lines `applies` selects,
@@ -793,7 +795,7 @@ pub enum Adjust {
 /// let s = AmountScale::EN16931;
 /// let discount = apportion(AdjustmentKind::Allowance, "10 %", Adjust::Percent(Percent::new(dec!(10))), &lines, |_| true, s)?;
 /// let doc = Document::builder(Currency::EUR, s).lines(lines).adjustments(discount).build()?;
-/// assert_eq!(doc.vat_total().to_string(), "74.70000"); // 360 × 19 % + 90 × 7 %
+/// assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "74.70"); // 360 × 19 % + 90 × 7 %
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///
@@ -1016,37 +1018,18 @@ pub(crate) mod codec {
     use crate::{LineAdjustment, Quantity, UnitPrice, Usage, Vat};
 
     #[derive(Serialize, Deserialize)]
-    struct Dec(#[serde(with = "crate::decimal::serde_str")] Decimal);
-
-    pub(crate) mod opt_dec {
-        use super::*;
-        #[allow(clippy::ref_option)]
-        pub(crate) fn serialize<S: Serializer>(
-            d: &Option<Decimal>,
-            s: S,
-        ) -> Result<S::Ok, S::Error> {
-            d.map(Dec).serialize(s)
-        }
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            d: D,
-        ) -> Result<Option<Decimal>, D::Error> {
-            Ok(Option::<Dec>::deserialize(d)?.map(|x| x.0))
-        }
-    }
-
-    #[derive(Serialize, Deserialize)]
     struct Basis {
-        #[serde(with = "crate::decimal::serde_str")]
+        #[serde(with = "crate::decimal_str")]
         base: Decimal,
-        #[serde(with = "crate::decimal::serde_str")]
+        #[serde(with = "crate::decimal_str")]
         percent: Decimal,
     }
 
     #[derive(Serialize, Deserialize)]
     struct Ratio {
-        #[serde(with = "crate::decimal::serde_str")]
+        #[serde(with = "crate::decimal_str")]
         numerator: Decimal,
-        #[serde(with = "crate::decimal::serde_str")]
+        #[serde(with = "crate::decimal_str")]
         denominator: Decimal,
     }
 
@@ -1079,7 +1062,7 @@ pub(crate) mod codec {
         #[serde(rename = "quantity_exact", default, with = "ratio")]
         exact: Option<(Decimal, Decimal)>,
         price: UnitPrice,
-        #[serde(default, with = "opt_dec")]
+        #[serde(default, with = "crate::decimal_str::option")]
         net: Option<Decimal>,
         #[serde(default)]
         vat: Option<Vat>,
@@ -1094,19 +1077,25 @@ pub(crate) mod codec {
         /// The exact quantity must have a denominator > 0 and BT-129 must be its
         /// decimal reading.
         fn try_from(raw: RawLine) -> crate::Result<Self> {
+            // Canonical as `Line::from_usage` stores it: reduced, and none for
+            // a whole denominator, so equal lines compare equal.
+            let mut exact = None;
             if let Some((n, d)) = raw.exact {
-                let shown = Usage::checked(n, d)?.to_decimal();
-                if shown != raw.quantity.value() {
+                let usage = Usage::checked(n, d)?;
+                if usage.to_decimal() != raw.quantity.value() {
                     return Err(crate::ErrorKind::Malformed {
                         input: alloc::format!("{}", raw.quantity.value()),
                     }
                     .into());
                 }
+                if usage.denominator() != Decimal::ONE {
+                    exact = Some((usage.numerator(), usage.denominator()));
+                }
             }
             Ok(Self {
                 description: raw.description,
                 quantity: raw.quantity,
-                exact: raw.exact,
+                exact,
                 price: raw.price,
                 net: raw.net,
                 vat: raw.vat,

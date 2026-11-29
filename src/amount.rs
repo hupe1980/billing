@@ -40,18 +40,64 @@ pub enum Rounding {
 }
 
 impl Rounding {
+    /// `x` rounded to `dp` decimals by this mode, exactly as the engine rounds
+    /// every reduction (the same integer routine), and unchanged if it carries
+    /// at most `dp` decimals. Sign-symmetric; a result of zero carries no sign.
+    /// Never panics (`dp` past 28 leaves `x` unchanged).
+    ///
+    /// ```
+    /// use billing::Rounding;
+    /// use rust_decimal::dec;
+    ///
+    /// assert_eq!(Rounding::HalfAwayFromZero.round(dec!(2.345), 2), dec!(2.35));
+    /// assert_eq!(Rounding::HalfEven.round(dec!(2.345), 2), dec!(2.34));
+    /// assert_eq!(Rounding::AwayFromZero.round(dec!(-2.341), 2), dec!(-2.35));
+    /// assert_eq!(Rounding::TowardZero.round(dec!(-2.349), 2), dec!(-2.34));
+    /// assert_eq!(Rounding::HalfAwayFromZero.round(dec!(-0.004), 2).to_string(), "0.00");
+    /// assert_eq!(Rounding::HalfAwayFromZero.round(dec!(2.3), 2).to_string(), "2.3"); // unchanged
+    /// ```
+    ///
+    /// To round to exactly a document's decimals, use [`AmountScale::round`].
+    #[must_use]
+    pub fn round(self, x: Decimal, dp: u32) -> Decimal {
+        let s = x.scale();
+        if s <= dp {
+            return x;
+        }
+        // s ≤ 28, so 10^(s − dp) fits i128; |quotient| ≤ |mantissa| fits Decimal.
+        let Some(f) = pow10(s - dp) else { return x };
+        Decimal::try_from_i128_with_scale(self.div(x.mantissa(), f), dp).unwrap_or(x)
+    }
+
+    /// Whether `q + r/d` (`0 ≤ r < d`, magnitudes) rounds up to `q + 1`, given
+    /// `q`'s parity and `r` compared with `d − r`. The one decision table every
+    /// reduction uses, at 128 and 256 bits.
+    pub(crate) const fn rounds_up(
+        self,
+        q_odd: bool,
+        r_zero: bool,
+        r_vs_rest: core::cmp::Ordering,
+    ) -> bool {
+        use core::cmp::Ordering::{Equal, Greater, Less};
+        match self {
+            Self::TowardZero => false,
+            Self::AwayFromZero => !r_zero,
+            Self::HalfAwayFromZero => !r_zero && !matches!(r_vs_rest, Less),
+            Self::HalfEven => match r_vs_rest {
+                Greater => true,
+                Equal => !r_zero && q_odd,
+                Less => false,
+            },
+        }
+    }
+
     /// `n / d` rounded by this mode. `d > 0`.
     pub(crate) fn div(self, n: i128, d: i128) -> i128 {
         debug_assert!(d > 0);
         let d = d.unsigned_abs();
         let mag = n.unsigned_abs();
         let (q, r) = (mag / d, mag % d);
-        let up = match self {
-            Self::TowardZero => false,
-            Self::AwayFromZero => r != 0,
-            Self::HalfAwayFromZero => r != 0 && r >= d - r,
-            Self::HalfEven => r > d - r || (r != 0 && r == d - r && q % 2 == 1),
-        };
+        let up = self.rounds_up(q % 2 == 1, r == 0, r.cmp(&(d - r)));
         let q = q + u128::from(up);
         // q ≤ |n| (an increment needs d ≥ 2), so it fits; −2^127 wraps to itself.
         #[allow(clippy::cast_possible_wrap)]
@@ -133,7 +179,7 @@ impl AmountScale {
     ///
     /// // 10.02629 × 0.19 = 1.9049951 → 1.90 (rounding to 5 dp first would give 1.91).
     /// let tax: Amount = AmountScale::EN16931.reduce(dec!(10.02629) * dec!(0.19))?;
-    /// assert_eq!(tax.to_string(), "1.90000");
+    /// assert_eq!(tax, Amount::parse("1.90")?);
     /// # Ok::<(), billing::Error>(())
     /// ```
     ///
@@ -146,9 +192,135 @@ impl AmountScale {
             return Err(ErrorKind::ScaleMismatch.into());
         }
         let units = to_units(exact, decimals, Some(self.rounding))?;
+        Self::units_at::<P>(units, decimals)
+    }
+
+    /// `round(Π num / Π den)` at this scale, **once**, exactly: the product of
+    /// the numerators over the product of the denominators is an exact integer
+    /// rational (256-bit intermediate), rounded by this scale's mode. An empty
+    /// list is 1. This is how an amount is multiplied or divided — there is no
+    /// `Mul` on [`Amount`], and `Decimal`'s `*` both panics on overflow and
+    /// rounds past 28 digits.
+    ///
+    /// ```
+    /// use billing::{Amount, AmountScale};
+    /// use rust_decimal::dec;
+    ///
+    /// let s = AmountScale::EN16931;
+    /// // 10.02629 × 19 % rounded once is 1.90 (rounding to 5 dp first gives 1.91).
+    /// let tax: Amount = s.reduce_ratio(&[dec!(10.02629), dec!(19)], &[dec!(100)])?;
+    /// assert_eq!(s.decimal(tax)?.to_string(), "1.90");
+    /// // A third of 1000.00: for shares that must add up, use `split`.
+    /// let third: Amount = s.reduce_ratio(&[dec!(1000.00)], &[dec!(3)])?;
+    /// assert_eq!(s.decimal(third)?.to_string(), "333.33");
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::ScaleMismatch`] if `decimals` exceeds `P` or 5;
+    /// [`ErrorKind::DivisionByZero`] for a zero denominator;
+    /// [`ErrorKind::Overflow`] if the exact product passes 256 bits or the
+    /// result does not fit `Amount<P>`.
+    pub fn reduce_ratio<const P: u8>(self, num: &[Decimal], den: &[Decimal]) -> Result<Amount<P>> {
+        let decimals = self.check()?;
+        if decimals > P {
+            return Err(ErrorKind::ScaleMismatch.into());
+        }
+        let units = crate::vat::units_exact(num, den, self)?;
+        Self::units_at::<P>(units, decimals)
+    }
+
+    /// `x` rounded **once** by this scale's mode to **exactly** its decimals
+    /// (`2.3` → `2.30`): a consumer's own derived value, rounded as the
+    /// document rounds. Same digits as [`reduce`](Self::reduce), as a `Decimal`.
+    ///
+    /// ```
+    /// use billing::AmountScale;
+    /// use rust_decimal::dec;
+    ///
+    /// let s = AmountScale::EN16931;
+    /// assert_eq!(s.round(dec!(2.345))?.to_string(), "2.35");
+    /// assert_eq!(s.round(dec!(-2.345))?.to_string(), "-2.35");
+    /// assert_eq!(s.round(dec!(2.3))?.to_string(), "2.30");
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::ScaleMismatch`] if `decimals > 5`; [`ErrorKind::Overflow`]
+    /// if the value cannot carry the scale's decimals.
+    pub fn round(self, x: Decimal) -> Result<Decimal> {
+        let decimals = self.check()?;
+        let units = to_units(x, decimals, Some(self.rounding))?;
+        units_decimal(units, decimals)
+    }
+
+    /// `amount` **exactly**, as a `Decimal` with **exactly** this scale's
+    /// decimals: `97.47`, not `97.47000`. Its text is canonical — `-` for
+    /// negatives, the scale's decimals, no `+`, exponent or grouping, zero as
+    /// `0.00` — so it is the form to render, compare or hash.
+    ///
+    /// ```
+    /// use billing::{Amount, AmountScale, ErrorKind};
+    /// use rust_decimal::dec;
+    ///
+    /// let s = AmountScale::EN16931;
+    /// let payable = Amount::<5>::parse("97.47")?;
+    /// assert_eq!(s.decimal(payable)?.to_string(), "97.47");
+    /// assert_eq!(s.minor_units(payable)?, 9747);
+    /// let err = s.decimal(Amount::<5>::parse("97.471")?).unwrap_err();
+    /// assert_eq!(err.kind(), &ErrorKind::ExcessPrecision { value: dec!(97.471), decimals: 2 });
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// Every amount a [`Document`](crate::Document) derives fits its scale, so
+    /// `doc.scale().decimal(doc.payable())` fails only for amounts from
+    /// elsewhere.
+    ///
+    /// # Errors
+    /// [`ErrorKind::ScaleMismatch`] if `decimals > 5`;
+    /// [`ErrorKind::ExcessPrecision`] if `amount` has a non-zero digit past the
+    /// scale; [`ErrorKind::Overflow`] out of range.
+    pub fn decimal<const P: u8>(self, amount: Amount<P>) -> Result<Decimal> {
+        let decimals = self.check()?;
+        units_decimal(Self::exact_units(amount, decimals)?, decimals)
+    }
+
+    /// `amount` **exactly**, as a count of the scale's smallest unit — cents at
+    /// [`EN16931`](Self::EN16931), for a payment API that takes minor units.
+    ///
+    /// ```
+    /// use billing::{Amount, AmountScale, Rounding};
+    ///
+    /// assert_eq!(AmountScale::EN16931.minor_units(Amount::<5>::parse("-12.30")?)?, -1230);
+    /// let yen = AmountScale::new(0, Rounding::HalfAwayFromZero)?;
+    /// assert_eq!(yen.minor_units(Amount::<5>::parse("1235")?)?, 1235);
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`decimal`](Self::decimal); [`ErrorKind::Overflow`] past `i64`.
+    pub fn minor_units<const P: u8>(self, amount: Amount<P>) -> Result<i64> {
+        let decimals = self.check()?;
+        let units = Self::exact_units(amount, decimals)?;
+        i64::try_from(units).map_err(|_| ErrorKind::Overflow.into())
+    }
+
+    /// `amount` in units of `10^-decimals`, exactly or refused.
+    fn exact_units<const P: u8>(amount: Amount<P>, decimals: u8) -> Result<i128> {
+        to_units(amount.to_decimal(), decimals, None)
+    }
+
+    /// `units` of `10^-decimals` as an `Amount<P>` (`decimals ≤ P`).
+    fn units_at<const P: u8>(units: i128, decimals: u8) -> Result<Amount<P>> {
         let factor = pow10(u32::from(P - decimals)).ok_or(ErrorKind::Overflow)?;
         Amount::<P>::from_units(units.checked_mul(factor).ok_or(ErrorKind::Overflow)?)
     }
+}
+
+/// `units` of `10^-decimals` as a `Decimal` with exactly `decimals` decimals.
+fn units_decimal(units: i128, decimals: u8) -> Result<Decimal> {
+    Decimal::try_from_i128_with_scale(units, u32::from(decimals))
+        .map_err(|_| ErrorKind::Overflow.into())
 }
 
 #[cfg(feature = "serde")]
@@ -193,16 +365,18 @@ pub(crate) fn to_units(d: Decimal, decimals: u8, rounding: Option<Rounding>) -> 
 /// [`ErrorKind::Overflow`] — never silently.
 ///
 /// There is no multiplication or division on `Amount`: both need a rounding, and
-/// a hidden one is how "rounded once" becomes "rounded twice". Multiply through
-/// `Decimal` and round explicitly, once:
+/// a hidden one is how "rounded once" becomes "rounded twice". Multiply and
+/// divide with [`AmountScale::reduce_ratio`] — exact, rounded once, never a
+/// panic — and take the result out at the scale with [`AmountScale::decimal`]:
 ///
 /// ```
-/// use billing::{Amount, Rounding};
+/// use billing::{Amount, AmountScale};
 /// use rust_decimal::dec;
 ///
+/// let s = AmountScale::EN16931;
 /// let price = Amount::<5>::parse("10.02629")?;
-/// let tax = Amount::<2>::from_decimal_rounded(price.to_decimal() * dec!(0.19), Rounding::HalfAwayFromZero)?;
-/// assert_eq!(tax.to_string(), "1.90");
+/// let tax: Amount = s.reduce_ratio(&[price.to_decimal(), dec!(0.19)], &[])?;
+/// assert_eq!(s.decimal(tax)?.to_string(), "1.90");
 ///
 /// // The grammar is `.` only: a thousands separator is refused, not misread.
 /// assert!(Amount::<2>::parse("1,000").is_err());

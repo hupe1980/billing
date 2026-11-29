@@ -193,6 +193,25 @@ proptest! {
         }
     }
 
+    /// SC-002: every total comes out at the document's scale exactly, with the
+    /// scale's decimals, re-parses to itself, and its minor units are its mantissa.
+    #[test]
+    fn scale_export_round_trips(b in document()) {
+        let d = b.build().unwrap();
+        let s = d.scale();
+        let totals = [d.line_total(), d.allowance_total(), d.charge_total(), d.tax_exclusive_total(),
+                      d.vat_total(), d.tax_inclusive_total(), d.prepaid(), d.rounding(), d.payable()];
+        let groups = d.vat_groups().iter().flat_map(|g| [g.taxable_base(), g.tax()]);
+        let nets = (0..d.lines().len()).map(|i| d.line_net(i));
+        for t in totals.into_iter().chain(groups).chain(nets) {
+            let x = s.decimal(t).unwrap();
+            prop_assert_eq!(x.scale(), u32::from(s.decimals));
+            prop_assert_eq!(Amount::<5>::from_decimal(x).unwrap(), t);
+            prop_assert_eq!(i128::from(s.minor_units(t).unwrap()), x.mantissa());
+            prop_assert_eq!(s.round(t.to_decimal()).unwrap(), x);
+        }
+    }
+
     /// Each line's BT-131 is the sum of its leaves, each rounded once.
     #[test]
     fn line_net_rounds_each_leaf_once(b in document()) {

@@ -98,9 +98,11 @@ let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
 assert_eq!(doc.vat_total(), Amount::parse("8.95")?); // 47.10 × 19 % = 8.949
 
 let shares = doc.split(&[dec!(40), dec!(35), dec!(25)])?;
-let show = |f: fn(&Document) -> Amount| shares.iter().map(|s| format!("{:.2}", f(s))).collect::<Vec<_>>();
-assert_eq!(show(Document::tax_exclusive_total), ["18.84", "16.49", "11.77"]);
-assert_eq!(show(Document::vat_total), ["3.58", "3.13", "2.24"]);
+let show = |f: fn(&Document) -> Amount| -> Result<Vec<String>, billing::Error> {
+    shares.iter().map(|s| s.scale().decimal(f(s)).map(|d| d.to_string())).collect()
+};
+assert_eq!(show(Document::tax_exclusive_total)?, ["18.84", "16.49", "11.77"]);
+assert_eq!(show(Document::vat_total)?, ["3.58", "3.13", "2.24"]);
 
 // The shares re-assemble to the parent exactly — 56.05, not 56.06.
 let gross: Amount = shares.iter().map(Document::tax_inclusive_total).sum();

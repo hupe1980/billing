@@ -481,8 +481,9 @@ fn serde_credits_are_inputs_and_reapplied() {
         assert_eq!(serde_json::from_str::<CreditPlacement>(&j).unwrap(), t);
     }
     let app = doc.credit_applications()[0];
+    // A report: it serialises, it is never read back (no `Deserialize`).
     let j = serde_json::to_string(&app).unwrap();
-    assert_eq!(serde_json::from_str::<CreditApplication>(&j).unwrap(), app);
+    assert!(j.contains("\"applied\""), "{j}");
 }
 
 #[cfg(feature = "serde")]

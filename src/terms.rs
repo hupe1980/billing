@@ -21,10 +21,10 @@ use crate::{
 ///     .line(Line::fixed("a", dec!(1000)))
 ///     .build()?;
 /// let skonto = EarlyPaymentDiscount { percent: Percent::new(dec!(2)) };
-/// assert_eq!(skonto.amount(&doc)?.to_string(), "23.80000");
+/// assert_eq!(doc.scale().decimal(skonto.amount(&doc)?)?.to_string(), "23.80");
 /// let correction = skonto.vat_correction(&doc)?;
-/// assert_eq!(correction[0].taxable_base().to_string(), "20.00000");
-/// assert_eq!(correction[0].tax().to_string(), "3.80000");
+/// assert_eq!(doc.scale().decimal(correction[0].taxable_base())?.to_string(), "20.00");
+/// assert_eq!(doc.scale().decimal(correction[0].tax())?.to_string(), "3.80");
 /// # Ok::<(), billing::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,7 +137,7 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 ///     InterestSegment { annual_percent: Percent::new(dec!(9.27)), days: 10, year_days: 365 },
 ///     InterestSegment { annual_percent: Percent::new(dec!(9.12)), days: 20, year_days: 365 },
 /// ], AmountScale::EN16931)?;
-/// assert_eq!(i.to_string(), "7.54000"); // 2.539726… + 4.997260… = 7.536986… → 7.54
+/// assert_eq!(AmountScale::EN16931.decimal(i)?.to_string(), "7.54"); // 2.539726… + 4.997260… = 7.536986… → 7.54
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///

@@ -37,10 +37,10 @@ pub struct Advance {
     /// The advance invoice's VAT treatment.
     pub vat: Vat,
     /// Its net, at the document's scale.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub net: Decimal,
     /// Its VAT, at the document's scale.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub tax: Decimal,
 }
 
@@ -74,7 +74,7 @@ pub enum Payment {
         /// What the payment was (a transfer, a drawn credit's description).
         description: String,
         /// The gross amount, at the document's scale.
-        #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
         amount: Decimal,
     },
 }
@@ -185,7 +185,7 @@ pub(crate) fn payments_share(
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CashRounding {
     /// The smallest payable unit, e.g. 0.05.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub increment: Decimal,
     /// How the amount due is rounded to it.
     pub rounding: Rounding,
@@ -211,7 +211,7 @@ pub struct VatAccounting {
     /// BT-6.
     pub currency: Currency,
     /// Units of `currency` per unit of the document currency.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub rate: Decimal,
 }
 
@@ -271,8 +271,8 @@ pub enum CreditPlacement {
 ///     .line(Line::fixed("subscription", dec!(100)))
 ///     .credit(Credit::after_tax("wallet", dec!(50)))
 ///     .build()?;
-/// assert_eq!(doc.vat_total().to_string(), "19.00000"); // the tax is untouched
-/// assert_eq!(doc.payable().to_string(), "69.00000");
+/// assert_eq!(doc.scale().decimal(doc.vat_total())?.to_string(), "19.00"); // the tax is untouched
+/// assert_eq!(doc.scale().decimal(doc.payable())?.to_string(), "69.00");
 /// # Ok::<(), billing::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -281,7 +281,7 @@ pub struct Credit {
     /// The description of the allowances a before-tax credit becomes.
     pub description: String,
     /// The balance available to this document: > 0, at the document's scale.
-    #[cfg_attr(feature = "serde", serde(with = "crate::decimal::serde_str"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::decimal_str"))]
     pub balance: Decimal,
     /// Before or after tax.
     pub placement: CreditPlacement,
@@ -318,9 +318,10 @@ impl Credit {
 }
 
 /// What one [`Credit`] drew from a document: a result record, at the
-/// document's scale, with `applied + remaining = balance`.
+/// document's scale, with `applied + remaining = balance`. Serialises, but does
+/// not deserialise (a report, never an input).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CreditApplication {
     /// The credit's index in priority (builder call) order.
     pub credit: usize,

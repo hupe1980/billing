@@ -77,7 +77,8 @@ assert_eq!(doc.payable(), Amount::parse("424.59")?);   // BT-115
 ### Fixed-point money
 
 `Amount<P>` is an `i64` count of `10⁻ᴾ`, with four sign-symmetric rounding modes and
-typed `Percent`s. Overflow never wraps.
+typed `Percent`s. Totals come out at the document's scale (`97.47`, or cents).
+Overflow never wraps.
 
 [Money and rounding →](docs/amounts/)
 

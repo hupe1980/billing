@@ -22,14 +22,80 @@ means under semver, and this crate uses it. In exchange:
    deprecated alias, so the compiler shows you every affected site in one pass
    instead of a warning you can accumulate.
 5. `ErrorKind` is `#[non_exhaustive]` (as `BillingError` was before 0.16), and so
-   are `Location`, `Aggregation`, `TaxCategory`, `VatError` and `TierError`: **new
+   are `Location`, `Aggregation`, `Tariff`, `TaxCategory`, `VatError` and `TierError`: **new
    variants may appear in a minor release** and are not treated as breaking.
    Always include a `_ =>` arm.
 6. `cargo-semver-checks` runs in CI, so an unintended API break fails the build
    rather than shipping.
 
-Pin exactly (`billing = "=0.16.0"`) if you need to schedule migrations yourself;
-`"0.16"` will pick up `0.16.x` patch fixes only.
+Pin exactly (`billing = "=0.17.0"`) if you need to schedule migrations yourself;
+`"0.17"` will pick up `0.17.x` patch fixes only.
+
+## [0.17.0] — 2026-11-29
+
+**Breaking release, small.** Amounts leave the engine as the document states them:
+the scale hands out decimals at its own decimals and minor units, and lends its
+rounding and its exact product reduction to your code. Nine defects found by an
+independent review are fixed, each with a named regression in `tests/interop.rs`.
+
+### ⚠️ Silent changes
+
+- **`Percent` displays normalised**, and a precision applies to the number:
+  `Percent::new(dec!(19.00))` prints `19 %` (was `19.00 %`); `{:.1}` of 19 % prints
+  `19.0 %` (was `1`, a truncated string).
+- **`Price` with a precision rounds half away from zero and pads**, like `Amount`:
+  `{:.2}` of 0.125 is `0.13`. It no longer panics at 27+ integer digits.
+- **The decimal string grammar accepts trailing zeros past 28 decimals**
+  (`"1.50000000000000000000000000000"` is 1.5), as `Amount::parse` already did.
+- **An exact line quantity read by serde is stored in canonical form** (`2/6` → `1/3`,
+  `2/4` → none), so it equals the same line built by `Line::from_usage`.
+
+### Migration table
+
+| 0.16 | 0.17 |
+|---|---|
+| `Deserialize for VatGroup` | removed: a report, rebuild the `Document` from its inputs |
+| `Deserialize for CreditApplication` | removed: a report |
+| `amount.to_decimal()` + `rescale(2)` / `normalize()` / `round_dp(2)` | `scale.decimal(amount)?` |
+| `amount × 100` for cents | `scale.minor_units(amount)?` |
+| `x.round_dp_with_strategy(2, MidpointAwayFromZero)` | `scale.round(x)?` or `Rounding::HalfAwayFromZero.round(x, 2)` |
+| `scale.reduce(a.to_decimal() * rate)` | `scale.reduce_ratio(&[a.to_decimal(), rate], &[])?` |
+| `base × rate / 100` by hand | `vat.tax(base, scale)?` |
+| `Percent::new(fraction * 100)` | `Percent::from_fraction(fraction)?` |
+| `rust_decimal::serde::str` on your own fields | `billing::decimal_str` / `billing::decimal_str::option` |
+
+### Added
+
+- `AmountScale::decimal` and `AmountScale::minor_units`: an amount exactly at the
+  scale (`97.47`, `9747`), or `ExcessPrecision`. The decimal's text is canonical.
+- `AmountScale::round`: a `Decimal` rounded once to exactly the scale's decimals.
+- `AmountScale::reduce_ratio`: `round(Π num / Π den)` once, exactly, never a panic.
+- `Rounding::round(x, dp)`: a mode applied to a bare `Decimal`, by the engine's own
+  integer routine.
+- `Vat::tax(base, scale)`: the tax of one base (BR-CO-17), public.
+- `Percent::from_fraction`: `0.19` → 19 %, exact.
+- `billing::decimal_str` (feature `serde`): the crate's strings-only decimal serde
+  for your own fields, with an `option` variant.
+
+### Fixed
+
+- `Document::price_inconsistent` panicked on a stated-net line near `Decimal::MAX`;
+  it reports the line.
+- `Tariff::Package` panicked when rating `Decimal::MAX`; it is `Overflow`.
+- A line of a 28-digit quantity at a 12-digit price (net ≈ 0.04) was refused with
+  `Overflow`: exact reductions now carry a 256-bit intermediate.
+- `rate_series` rounded past 28 significant digits although documented exact; it is
+  exact or `Overflow`.
+- `VatGroup` and `CreditApplication` deserialised any figures (a 999.00 tax on an
+  exempt base); they are serialise-only.
+- `Price` and `Percent` `Display` with a precision (see ⚠️ above).
+- The string grammar refused exact values with trailing zeros past 28 decimals.
+- A deserialised exact quantity compared unequal to the same line built in code.
+
+### Documentation
+
+- `Location::Payment(i)` is the builder call order, `Document::payments()[i]`;
+  `Document::bounds()` is minimum-first; `Line::segments` locates errors as line 0.
 
 ## [0.16.0] — 2026-10-10
 
