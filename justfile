@@ -89,6 +89,28 @@ minimal-versions:
     cargo +1.85 test --locked --doc --all-features
     echo "✓ minimal versions (rust_decimal $resolved) build and pass on 1.85"
 
+# ── Size: what a size-budgeted WebAssembly consumer pays for billing ─────────
+
+# Build each reference consumer in size/ for wasm32 (opt-level "z", fat LTO, one
+# codegen unit, panic=abort, stripped): fail above its budget in size/budgets, or
+# when `minimal` links the 256-bit arithmetic (`vat` must, or the check is vacuous).
+size:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
+        echo "✗ needs the wasm32 target: rustup target add wasm32-unknown-unknown" >&2; exit 1
+    fi
+    cd size
+    specs=()
+    for f in minimal vat; do
+        cargo build --quiet --locked --release --target wasm32-unknown-unknown --features "$f" \
+            --target-dir "target/$f"
+        CARGO_PROFILE_RELEASE_STRIP=false cargo build --quiet --locked --release \
+            --target wasm32-unknown-unknown --features "$f" --target-dir "target/$f-named"
+        specs+=("$f=target/$f/wasm32-unknown-unknown/release/billing_size.wasm:target/$f-named/wasm32-unknown-unknown/release/billing_size.wasm")
+    done
+    python3 -I ../scripts/wasm_size.py check budgets "${specs[@]}"
+
 # ── Docs, benches, examples, site ─────────────────────────────────────────────
 
 doc-build:
@@ -229,7 +251,7 @@ concepts-check:
 
 # The local core of CI. Not here: test-msrv, minimal-versions, semver, deny, fuzz-build
 # (toolchains/tools), and mutants-gate (tens of minutes; run before a release).
-ci: fmt-check lint doc-build test test-doc test-no-features nostd deps-check check-citations
+ci: fmt-check lint doc-build test test-doc test-no-features nostd deps-check check-citations size
     @echo "✓ local CI core passed. Before release: just test-msrv minimal-versions mutants-gate"
 
 release-dry-run:

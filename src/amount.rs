@@ -459,7 +459,7 @@ impl<const P: u8> Amount<P> {
     /// is past `Decimal`'s range too, which only `Overflow` can describe.
     pub fn parse(s: &str) -> Result<Self> {
         let lexed = decimal::lex(s)?;
-        let frac = lexed.frac.trim_end_matches('0');
+        let frac = decimal::trim_zeros(lexed.frac);
         if frac.len() > usize::from(P) {
             let value = match decimal::parse(s) {
                 Ok(value) => value,

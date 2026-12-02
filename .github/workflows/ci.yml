@@ -105,6 +105,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: just nostd
 
+  # What a size-budgeted WebAssembly consumer pays for billing: each reference
+  # consumer in size/ against its budget in size/budgets, and no 256-bit
+  # arithmetic in a consumer that never reduces a ratio.
+  size:
+    name: wasm32 size budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: size
+      - run: just size
+
   # Constitution I: exactly rust_decimal (+ optional serde) at runtime.
   deps-check:
     name: Runtime dependencies

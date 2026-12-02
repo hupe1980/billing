@@ -11,6 +11,7 @@ mod currency;
 mod decimal;
 mod document;
 mod error;
+pub mod exact;
 mod line;
 mod meter;
 mod price;

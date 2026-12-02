@@ -28,8 +28,56 @@ means under semver, and this crate uses it. In exchange:
 6. `cargo-semver-checks` runs in CI, so an unintended API break fails the build
    rather than shipping.
 
-Pin exactly (`billing = "=0.17.0"`) if you need to schedule migrations yourself;
-`"0.17"` will pick up `0.17.x` patch fixes only.
+Pin exactly (`billing = "=0.18.0"`) if you need to schedule migrations yourself;
+`"0.18"` will pick up `0.18.x` patch fixes only.
+
+## [0.18.0] — 2026-12-02
+
+**Additive release**: exact arithmetic on your own decimals, a WebAssembly size budget
+in CI, smaller and faster formatting and parsing. Nothing to migrate.
+
+### ⚠️ Silent changes
+
+- **Strings-only decimals accept trailing zeros a `Decimal` cannot carry, by value**
+  (`decimal_str`, and the `Price`, `Percent` and quantity fields under `serde`):
+  `"11.0000000000000000000000000000"` (too wide for the 96-bit mantissa) reads as 11
+  instead of `ExcessPrecision`, `"79228162514264337593543950335.0"` as `Decimal::MAX`
+  instead of `Overflow`. Every value 0.17 accepted reads as before, scale included.
+
+### Added
+
+- `billing::exact::{add, sub, mul}`: the exact result at `Decimal`'s own scale, or
+  `Overflow` / `ExcessPrecision { value, decimals }` — where `Decimal`'s `checked_*`
+  round (`Decimal::MAX − 0.1` is `Decimal::MAX`, `1e-28 × 0.5` is 0).
+- `just size` and CI job `size`: two `wasm32` reference consumers (`size/`) held to
+  byte budgets (`size/budgets`); the one that never reduces a ratio must link none of
+  the 256-bit arithmetic.
+
+### Changed
+
+- `Price`/`Percent` `Display` and the decimal grammar are reimplemented without
+  `char` patterns (which linked core's UTF-8 decoding into every binary) — same
+  text, same acceptance, property-tested against 0.17 and `rust_decimal`.
+
+| Measured (rustc 1.100, wasm32, stripped) | 0.16.0 | 0.17.0 | 0.18.0 |
+|---|---|---|---|
+| telco's invoice verifier | 1 047 011 | 1 052 211 | **1 050 545** (−1 666) |
+| `size/` `vat` (split a gross price, print the rate) | 16 350 | 16 042 | **15 880** |
+| `size/` `minimal` (parse, add, export, print) | — | 31 151 | **30 388** |
+
+| Native (criterion, vs 0.17.0) | |
+|---|---|
+| `split_gross` | −39 % (52 → 32 ns) |
+| `Price` `{:.4}` | −34 % (98 → 65 ns) |
+
+The rest of 0.17's growth (≈ 2.7 KB) is the 256-bit intermediate, linked only by
+`split_gross`, `Vat::tax`, `reduce_ratio` and the document's reductions.
+
+### Fixed
+
+- Tariffs, transaction fees, metering and `rate_series` refused with `Overflow` an
+  exact product whose mantissas multiply past 128 bits but which fits without its
+  trailing zeros (2^90 · 5^38 = 2^52 · 10^38).
 
 ## [0.17.0] — 2026-11-29
 

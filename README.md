@@ -19,8 +19,8 @@ It is arithmetic only: no invoice header, no code lists, no XML.
 
 ```toml
 [dependencies]
-billing = "0.17"
-# billing = { version = "0.17", features = ["serde"] }
+billing = "0.18"
+# billing = { version = "0.18", features = ["serde"] }
 rust_decimal = { version = "1.43", features = ["macros"] } # for `dec!`
 ```
 
@@ -59,6 +59,11 @@ lends its rounding to your own arithmetic:
 | your value rounded like the document | `scale.round(x)` | once, to exactly the scale |
 | amount × factor ÷ divisor | `scale.reduce_ratio(&[a, b], &[c])` | exact, once, never panics |
 | the VAT of one base | `vat.tax(base, scale)` | BR-CO-17 |
+| your own `a + b`, `a − b`, `a × b` | `exact::add` / `sub` / `mul` | exact or refused, never rounded to fit |
+
+`Decimal`'s own `checked_add` and `checked_mul` round when the exact result needs more
+than 28 decimals (`Decimal::MAX − 0.1` is `Decimal::MAX`); `billing::exact` refuses
+instead, with `Overflow` or `ExcessPrecision`.
 
 ## Derived once, per VAT group
 
@@ -108,7 +113,7 @@ assert_eq!(shares.iter().map(Document::tax_inclusive_total).sum::<Amount>(), wat
 
 ## Features
 
-- [Amounts](https://hupe1980.github.io/billing/docs/amounts/): `Amount<P>` (fixed-point `i64`), `Price`, `AmountScale` (reduce, export, round, exact ratios), four sign-symmetric `Rounding` modes, strict parsing.
+- [Amounts](https://hupe1980.github.io/billing/docs/amounts/): `Amount<P>` (fixed-point `i64`), `Price`, `AmountScale` (reduce, export, round, exact ratios), four sign-symmetric `Rounding` modes, strict parsing, `exact::{add, sub, mul}` on your own decimals.
 - [Pricing](https://hupe1980.github.io/billing/docs/pricing/): `Tariff` (per unit, graduated, volume, package), `rate_series`, `rate_by_key`, `TransactionFee`, progressive billing with `Billed`.
 - [Metering](https://hupe1980.github.io/billing/docs/metering/): `Aggregation`, `Meter`, `UnitConversion`, exact `Usage` (averages stay fractions), `nearest_rank` percentiles.
 - [VAT breakdown](https://hupe1980.github.io/billing/docs/vat-breakdown/): `Vat` constructors that enforce each category's rules; BG-23 groups.
@@ -159,6 +164,8 @@ Neither crate is a dependency of `billing`.
 
 - **MSRV** Rust 1.85 (edition 2024).
 - **`#![no_std]`** with `alloc`; no I/O.
+- **WebAssembly**: ≈ 30 KB to parse, add and print amounts, ≈ 16 KB to split a gross
+  price (`opt-level = "z"`, fat LTO); budgets held in CI by `just size`.
 - **Features**: `serde` (off by default). Amounts and decimals serialise as strings;
   JSON numbers are refused. A `Document` serialises its inputs only; derived reports
   (`VatGroup`, `CreditApplication`) serialise but never deserialise. For your own
@@ -168,7 +175,7 @@ Neither crate is a dependency of `billing`.
 
 ## Migrating
 
-0.17 and 0.16 are breaking releases: see the
+0.18 adds API (one widened acceptance). 0.17 and 0.16 are breaking releases: see the
 [migration guide](https://hupe1980.github.io/billing/docs/migrating/) and the
 [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
 
