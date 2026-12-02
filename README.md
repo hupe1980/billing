@@ -19,8 +19,8 @@ It is arithmetic only: no invoice header, no code lists, no XML.
 
 ```toml
 [dependencies]
-billing = "0.18"
-# billing = { version = "0.18", features = ["serde"] }
+billing = "0.19"
+# billing = { version = "0.19", features = ["serde"] }
 rust_decimal = { version = "1.43", features = ["macros"] } # for `dec!`
 ```
 
@@ -59,6 +59,7 @@ lends its rounding to your own arithmetic:
 | your value rounded like the document | `scale.round(x)` | once, to exactly the scale |
 | amount × factor ÷ divisor | `scale.reduce_ratio(&[a, b], &[c])` | exact, once, never panics |
 | the VAT of one base | `vat.tax(base, scale)` | BR-CO-17 |
+| the net of each line of a gross bill | `split_gross_lines(&gross, &vat, scale)` | Σ = the group's net, exactly |
 | your own `a + b`, `a − b`, `a × b` | `exact::add` / `sub` / `mul` | exact or refused, never rounded to fit |
 
 `Decimal`'s own `checked_add` and `checked_mul` round when the exact result needs more
@@ -118,7 +119,7 @@ assert_eq!(shares.iter().map(Document::tax_inclusive_total).sum::<Amount>(), wat
 - [Metering](https://hupe1980.github.io/billing/docs/metering/): `Aggregation`, `Meter`, `UnitConversion`, exact `Usage` (averages stay fractions), `nearest_rank` percentiles.
 - [VAT breakdown](https://hupe1980.github.io/billing/docs/vat-breakdown/): `Vat` constructors that enforce each category's rules; BG-23 groups.
 - [Tax and discounts](https://hupe1980.github.io/billing/docs/tax-and-discounts/): line and document allowances/charges, `apportion` across VAT groups, `per_unit_levy`.
-- [Gross pricing](https://hupe1980.github.io/billing/docs/gross-pricing/): `split_gross` splits a VAT-inclusive price exactly.
+- [Gross pricing](https://hupe1980.github.io/billing/docs/gross-pricing/): `split_gross` splits a VAT-inclusive price exactly; `split_gross_lines` gives each line of a gross group its net (BT-131), discounts included.
 - [Settlement](https://hupe1980.github.io/billing/docs/settlement/): `Payment`/`Advance` (BT-113), `Credit`, `CashRounding` (BT-114), `VatAccounting` (BT-6/BT-111), `residual_vat`.
 - [Payment terms](https://hupe1980.github.io/billing/docs/payment-terms/): `EarlyPaymentDiscount` (Skonto, with VAT correction), `late_payment_interest`.
 - [Corrections](https://hupe1980.github.io/billing/docs/corrections/): `Document::negated`, `Document::concat`, `Bound` minimums and caps.
@@ -136,8 +137,9 @@ Full API: [docs.rs/billing](https://docs.rs/billing).
   tax once from its exact base × rate. Totals are exact sums of reduced amounts.
 - **Sign-symmetric.** `round(−x) == −round(x)` for every mode, so `negated` is exact
   and a credit rounds like its debit.
-- **Splits partition.** `split`, `split_matrix`, `Document::split`, `Line::segments`
-  and fixed `apportion` conserve their total exactly; ties are deterministic.
+- **Splits partition.** `split`, `split_matrix`, `split_gross_lines`, `Document::split`,
+  `Line::segments` and fixed `apportion` conserve their total exactly; ties are
+  deterministic.
 - **Derived, not stored.** A `Document` exists only through `build`; serde
   deserialises its inputs and builds again, so no stored total can disagree.
 - **Order-free.** Builder call order does not matter, except between credits (their
@@ -175,9 +177,9 @@ Neither crate is a dependency of `billing`.
 
 ## Migrating
 
-0.18 adds API (one widened acceptance). 0.17 and 0.16 are breaking releases: see the
-[migration guide](https://hupe1980.github.io/billing/docs/migrating/) and the
-[CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
+Breaking releases have no deprecation shims. What to change per release is in the
+[migration guide](https://hupe1980.github.io/billing/docs/migrating/); the full tables
+are in the [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
 
 ## License
 

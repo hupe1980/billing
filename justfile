@@ -1,12 +1,12 @@
 # billing — development task runner (https://just.systems). `just ci` mirrors CI.
 
 # The pinned validation artefacts. Spelled once: `references` and the citation check read them.
-cen_pin := "validation-1.3.16"
-cen_zip := "eInvoicing-EN16931-validation-1.3.16.zip"
-cen_url := "https://github.com/ConnectingEurope/eInvoicing-EN16931/archive/refs/tags/validation-1.3.16.zip"
-peppol_pin := "v3.0.20"
-peppol_zip := "peppol-bis-invoice-3-v3.0.20.zip"
-peppol_url := "https://github.com/OpenPEPPOL/peppol-bis-invoice-3/archive/refs/tags/v3.0.20.zip"
+cen_pin := "validation-1.3.17"
+cen_zip := "eInvoicing-EN16931-validation-1.3.17.zip"
+cen_url := "https://github.com/ConnectingEurope/eInvoicing-EN16931/archive/refs/tags/validation-1.3.17.zip"
+peppol_pin := "3.1.0"
+peppol_zip := "peppol-bis-invoice-3-3.1.0.zip"
+peppol_url := "https://github.com/OpenPEPPOL/peppol-bis-invoice-3/archive/refs/tags/3.1.0.zip"
 kosit_pin := "v2.6.0"
 kosit_zip := "xrechnung-3.0.2-schematron-2.6.0.zip"
 kosit_url := "https://github.com/itplr-kosit/xrechnung-schematron/releases/download/v2.6.0/xrechnung-3.0.2-schematron-2.6.0.zip"

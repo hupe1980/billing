@@ -1,7 +1,7 @@
 //! Each cited EN 16931 / Peppol rule as a check against random derived
 //! documents (and their split shares), and R120 on lines built from fractional
-//! metered usages. Rule texts: CEN validation-1.3.16
-//! (`EN16931-model.sch`), Peppol BIS 3.0.20 (`PEPPOL-EN16931-UBL.sch`).
+//! metered usages. Rule texts: CEN validation-1.3.17
+//! (`EN16931-model.sch`), Peppol BIS 3.1.0 (`PEPPOL-EN16931-UBL.sch`).
 
 use billing::{
     AdjustmentKind, Amount, AmountScale, CashRounding, Currency, Decimal, Document,
@@ -182,7 +182,7 @@ fn check(d: &Document) -> Result<(), TestCaseError> {
                 "BR-CO-17"
             );
         }
-        // BR-S-08, BR-Z-08, BR-E-08, BR-IC-08, BR-AG-08: BT-116 per (category,
+        // BR-S-08, BR-Z-08, BR-E-08, BR-IC-08, BR-IP-08: BT-116 per (category,
         // rate) = Σ BT-131 + Σ BT-99 − Σ BT-92 of its members.
         let member = |v: Option<&Vat>| {
             v.is_some_and(|v| v.category() == g.category() && v.rate_percent() == g.rate_percent())

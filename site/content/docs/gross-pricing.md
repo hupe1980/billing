@@ -1,6 +1,6 @@
 +++
 title = "Gross prices"
-description = "Consumer prices are quoted gross and EN 16931 is net. split_gross applies the VAT fraction once — and the invoice still will not always total the shelf prices."
+description = "Consumer prices are quoted gross and EN 16931 is net. split_gross applies the VAT fraction once; split_gross_lines gives each line of a gross bill its net."
 weight = 45
 +++
 
@@ -64,6 +64,31 @@ assert_eq!(doc.tax_inclusive_total(), Amount::parse("2167.78")?); // the shelf p
 
 That cent is not a bug: `BR-CO-17` derives VAT from the *group's* base, and the sum of
 shelf prices has no standing in EN 16931. The gap is at most about one unit per line.
+
+## Keeping the gross: one net per line {#lines}
+
+When the bill's gross is fixed and you write BT-131 per line and BT-116/117 per rate
+yourself, split the group once with `split_gross_lines`. The group's net and tax are
+`split_gross` of the sum, and the net is spread over the lines by largest remainder of
+each line's exact net. Discounts (negative lines) work:
+
+```rust
+use billing::{Amount, AmountScale, Percent, Vat, split_gross_lines};
+use rust_decimal::dec;
+
+let vat = Vat::standard(Percent::new(dec!(19)))?;
+let bill = [dec!(49.99), dec!(4.99), dec!(-5.00)]; // fee, option, discount
+let (nets, tax) = split_gross_lines(&bill, &vat, AmountScale::EN16931)?;
+
+assert_eq!(nets, ["42.01", "4.19", "-4.20"].map(|n| Amount::parse(n).unwrap()));
+assert_eq!(tax, Amount::parse("7.98")?);
+assert_eq!(nets.iter().sum::<Amount>() + tax, Amount::parse("49.98")?); // the bill
+```
+
+Each net is the floor or ceiling of its exact net (49.99 / 1.19 = 42.008…), the lines
+add up to the base exactly, and a group that sums to zero (a full credit) works. The
+tax is anchored on the gross, so it can be a cent off `round(base × rate)`. `BR-CO-17`
+accepts that: it allows ±1.00.
 
 And **not every gross total is reachable**: at 19 % the gross steps by one or two
 cents per cent of net:

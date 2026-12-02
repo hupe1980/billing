@@ -70,7 +70,7 @@ These rules cannot fail on a `Document`, so nothing checks them:
 | `BR-CO-15` | BT-112 = BT-109 + BT-110 |
 | `BR-CO-16` | BT-115 = BT-112 − BT-113 + BT-114 |
 | `BR-CO-17` | BT-117 = BT-116 × BT-119 ÷ 100, within ±1.00 — here exactly rounded |
-| `BR-S-08`, `BR-AF-08`, `BR-AG-08`, … | each group's base is the sum of its members |
+| `BR-S-08`, `BR-IG-08`, `BR-IP-08`, … | each group's base is the sum of its members |
 | `BR-DEC-09`, `BR-DEC-12` … `BR-DEC-16`, `BR-DEC-19`, `BR-DEC-20`, `BR-DEC-23`, `BR-DEC-24` | at most two decimals, at `AmountScale::EN16931` |
 
 A `Document` exists only through `build()` (deserialisation included) and its fields

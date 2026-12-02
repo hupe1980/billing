@@ -99,7 +99,7 @@ assert_eq!(s.minor_units(doc.payable())?, 34510);           // cents
 | understand `Amount<P>`, `Price`, rounding and overflow | [Money and rounding](../amounts/) |
 | rate metered usage, spot intervals, HT/NT or a 95th percentile | [Pricing](../pricing/) |
 | choose VAT categories and exemption reasons | [VAT](../vat-breakdown/) |
-| invoice from gross (consumer) prices | [Gross prices](../gross-pricing/) |
+| invoice from gross (consumer) prices, line by line | [Gross prices](../gross-pricing/) |
 | add discounts, surcharges or a per-unit levy | [Allowances, charges and levies](../tax-and-discounts/) |
 | map to BT-106 … BT-115 | [The totals chain](../totals/) |
 | split a bill across tenants or prorate a fee | [Splitting](../allocation/) |
@@ -107,4 +107,4 @@ assert_eq!(s.minor_units(doc.payable())?, 34510);           // cents
 | deduct advances, cash-round, report VAT in another currency | [Settlement](../settlement/) |
 | compute Skonto or late-payment interest | [Payment terms](../payment-terms/) |
 | handle errors | [Errors](../errors/) |
-| upgrade from 0.16 or 0.15 | [Migrating](../migrating/) |
+| upgrade from an earlier release | [Migrating](../migrating/) |

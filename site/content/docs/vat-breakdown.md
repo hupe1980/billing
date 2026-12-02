@@ -66,7 +66,10 @@ and reason rules:
 | `Vat::standard(rate)` | `S` | > 0 (`BR-S-05`) | forbidden (`BR-S-10`) |
 | `Vat::zero_rated()` | `Z` | 0 (`BR-Z-05`) | forbidden (`BR-Z-10`) |
 | `Vat::exempt(category, why)` | `E`, `AE`, `K`, `G`, `O` | 0 | **required** (`BR-E-10`, `BR-AE-10`, `BR-IC-10`, `BR-G-10`, `BR-O-10`) |
-| `Vat::regional(category, rate)` | `L`, `M`, `B` | ≥ 0 (`BR-AF-05`, `BR-AG-05`) | forbidden for `L`, `M` (`BR-AF-10`, `BR-AG-10`) |
+| `Vat::regional(category, rate)` | `L`, `M`, `B` | ≥ 0 (`BR-IG-05`, `BR-IP-05`) | forbidden for `L`, `M` (`BR-IG-10`, `BR-IP-10`) |
+
+Validators built on CEN `validation-1.3.16` (Peppol BIS ≤ 3.0.22, the XRechnung
+configuration of 2026-08-31) report these as `BR-AF-*` (`L`) and `BR-AG-*` (`M`).
 
 ```rust
 use billing::{ErrorKind, Exemption, Percent, TaxCategory, Vat, VatError};

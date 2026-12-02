@@ -1,6 +1,6 @@
 +++
 title = "Migrating"
-description = "What to change when upgrading: 0.17 → 0.18, 0.16 → 0.17, then 0.15 → 0.16. Breaking releases have no deprecation shims; the CHANGELOG has the full old → new tables."
+description = "What to change when upgrading, release by release. Breaking releases have no deprecation shims; the CHANGELOG has the full old → new tables."
 weight = 140
 +++
 
@@ -8,6 +8,15 @@ Breaking releases have no deprecation shims: a removed name is gone, so the comp
 lists every affected site. The
 [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md) has the full
 old → new tables.
+
+## From 0.18
+
+Nothing to change unless you match `rule()` for categories `L` or `M`: it now returns
+`BR-IG-*` (IGIC) and `BR-IP-*` (IPSI), the ids of CEN `validation-1.3.17`, instead of
+`BR-AF-*` and `BR-AG-*`.
+
+- **Replace your own per-line net loop for gross bills** with `split_gross_lines`
+  ([Gross prices](@/docs/gross-pricing.md#lines)).
 
 ## From 0.17
 

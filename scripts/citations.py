@@ -17,6 +17,11 @@ passes them in as `LABEL=ZIP` arguments, where LABEL is `cen@…`, `peppol@…` 
 4. Each (artefact, cited id) is hashed over (context, test, flag) and compared
    with `citations.lock` in both directions: a changed hash, a missing entry
    and a stale entry each fail, naming the id and showing both expressions.
+
+`classify OLD=ZIP NEW=ZIP` (one artefact kind, two versions) classes every id the
+lock holds for OLD as unchanged, changed, renamed (matched by its exact
+(context, test, flag), never by spelling), absent or unresolved, and prints the
+rename map a pin move commits.
 """
 import difflib
 import hashlib
@@ -32,6 +37,13 @@ SCH = "{http://purl.oclc.org/dsdl/schematron}"
 # Cited precisely because they do not exist: `B` is the one category without a
 # rate rule, a zero-tax rule or a reason rule, and there is no BR-CO-25.
 ABSENT = {"BR-B-05", "BR-B-09", "BR-B-10", "BR-CO-25"}
+# Ids an earlier pin used, cited beside their successor (former → current). A
+# former id may be cited only while its successor is defined, and fails if it
+# is defined again. Maps are from `classify`, never from the letters.
+FORMER = {  # cen validation-1.3.16 → validation-1.3.17 (IGIC `L`, IPSI `M`)
+    "BR-AF-05": "BR-IG-05", "BR-AF-08": "BR-IG-08", "BR-AF-10": "BR-IG-10",
+    "BR-AG-05": "BR-IP-05", "BR-AG-08": "BR-IP-08", "BR-AG-10": "BR-IP-10",
+}
 # (abstract rules, binding) pairs and concrete files, per artefact kind.
 FILES = {
     "cen": [("ubl/schematron/abstract/EN16931-model.sch", "ubl/schematron/UBL/EN16931-UBL-model.sch"),
@@ -46,11 +58,17 @@ def norm(s):
     return " ".join((s or "").split())
 
 
-def member(zf, suffix):
+FILES_READ = {}  # (label, member suffix) → sha256 of the member's bytes
+
+
+def member(zf, suffix, label=None):
     names = [n for n in zf.namelist() if n.endswith(suffix)]
     if len(names) != 1:
         sys.exit(f"{zf.filename}: expected one member ending in {suffix}, found {names}")
-    return zf.read(names[0])
+    data = zf.read(names[0])
+    if label:
+        FILES_READ[(label, suffix)] = hashlib.sha256(data).hexdigest()
+    return data
 
 
 def rules(label, path):
@@ -60,10 +78,10 @@ def rules(label, path):
         for rules_file, binding in FILES[label.split("@")[0]]:
             subst = lambda s: s  # noqa: E731
             if binding:
-                params = {p.get("name"): p.get("value") for p in ET.fromstring(member(zf, binding)).iter(SCH + "param")}
+                params = {p.get("name"): p.get("value") for p in ET.fromstring(member(zf, binding, label)).iter(SCH + "param")}
                 pat = re.compile(r"\$(" + "|".join(map(re.escape, sorted(params, key=len, reverse=True))) + r")(?![\w.-])")
                 subst = lambda s, pat=pat, params=params: pat.sub(lambda m: params[m.group(1)], s or "")  # noqa: E731
-            for rule in ET.fromstring(member(zf, rules_file)).iter(SCH + "rule"):
+            for rule in ET.fromstring(member(zf, rules_file, label)).iter(SCH + "rule"):
                 ctx = norm(subst(rule.get("context")))
                 for a in list(rule.iter(SCH + "assert")) + list(rule.iter(SCH + "report")):
                     if a.get("id"):
@@ -89,12 +107,18 @@ def cited(prefixes):
     return found
 
 
-def read_lock():
+def read_lock(files=None):
+    """Rule entries; with `files`, also fill it with the pinned file hashes."""
     lock = {}
     if os.path.exists(LOCK):
         for line in open(LOCK, encoding="utf-8"):
             if line.strip() and not line.startswith("#"):
-                art, rid, sha, flag, ctx, test = line.rstrip("\n").split("\t")
+                fields = line.rstrip("\n").split("\t")
+                if fields[0] == "file":
+                    if files is not None:
+                        files[(fields[1], fields[2])] = fields[3]
+                    continue
+                art, rid, sha, flag, ctx, test = fields
                 lock[(art, rid)] = (sha, flag, ctx, test)
     return lock
 
@@ -115,8 +139,38 @@ def diff(old, new):
             print(f"      {name} tokens: " + " ".join(d[:60]) + (" …" if len(d) > 60 else ""), file=sys.stderr)
 
 
+def classify(old_arg, new_arg):
+    (old_label, old_path), (new_label, new_path) = (a.split("=", 1) for a in (old_arg, new_arg))
+    old, new = rules(old_label, old_path), rules(new_label, new_path)
+    by_key = {}
+    for rid, occ in new.items():
+        by_key.setdefault(entry(occ)[0], []).append(rid)
+    ids = sorted(rid for (art, rid) in read_lock() if art == old_label)
+    renames = {}
+    for rid in ids:
+        e = entry(old[rid]) if rid in old else None
+        if e is None:
+            print(f"{rid}: not in {old_label}")
+        elif rid in new and entry(new[rid])[0] == e[0]:
+            print(f"{rid}: unchanged")
+        elif rid in new:
+            print(f"{rid}: changed")
+            diff(e, entry(new[rid]))
+        elif len(by_key.get(e[0], [])) == 1:
+            renames[rid] = by_key[e[0]][0]
+            print(f"{rid}: renamed → {renames[rid]}")
+        elif by_key.get(e[0]):
+            print(f"{rid}: unresolved, candidates {' '.join(by_key[e[0]])}")
+        else:
+            print(f"{rid}: absent")
+    if renames:
+        print("rename map " + old_label + " → " + new_label + ": " + ", ".join(f"{a} → {b}" for a, b in renames.items()))
+
+
 def main():
     mode, args = sys.argv[1], sys.argv[2:]
+    if mode == "classify":
+        return classify(*args)
     defs = {}
     for a in args:
         label, path = a.split("=", 1)
@@ -126,17 +180,25 @@ def main():
     prefixes = {p for p in prefixes if p != "" and p[-1] in "-ABCDEFGHIJKLMNOPQRSTUVWXYZ" and "-" in p and p[0].isupper()}
     ids = cited(prefixes)
     fail = False
-    missing = sorted(ids - known - ABSENT)
+    former = {f for f, succ in FORMER.items() if succ in known}
+    missing = sorted(ids - known - ABSENT - former)
     if missing:
         fail = True
         print("✗ cited rule ids that no pinned artefact defines: " + " ".join(missing), file=sys.stderr)
-    revived = sorted(ABSENT & known)
+    revived = sorted((ABSENT | set(FORMER)) & known)
     if revived:
         fail = True
         print("✗ allow-listed as absent but now defined (cite it properly): " + " ".join(revived), file=sys.stderr)
     want = {(lab, rid): entry(d[rid]) for lab, d in defs.items() for rid in ids if rid in d}
-    lock = read_lock()
+    pinned_files = {}
+    lock = read_lock(pinned_files)
     changes = []
+    if mode == "check" and pinned_files != FILES_READ:
+        fail = True
+        for key in sorted(set(pinned_files) | set(FILES_READ)):
+            if pinned_files.get(key) != FILES_READ.get(key):
+                print(f"✗ {key[0]} {key[1]}: file sha256 {FILES_READ.get(key)} ≠ pinned {pinned_files.get(key)}",
+                      file=sys.stderr)
     for key in sorted(set(want) | set(lock)):
         old, new = lock.get(key), want.get(key)
         if old and entry([(old[2], old[3], old[1])])[0] != old[0]:
@@ -160,7 +222,10 @@ def main():
             fh.write("# Citation test-hash lock: written by `just citations-lock-update`, read by\n"
                      "# `just check-citations`. One line per (artefact, cited rule id):\n"
                      "# artefact  id  sha256(context \\n test \\n flag)  flag  context  test\n"
-                     "# Binding parameters are resolved and whitespace normalised. Do not edit by hand.\n")
+                     "# Binding parameters are resolved and whitespace normalised. Do not edit by hand.\n"
+                     "# `file` lines pin the sha256 of every artefact file the check reads.\n")
+            for (label, suffix), sha in sorted(FILES_READ.items()):
+                fh.write("\t".join(("file", label, suffix, sha)) + "\n")
             for (art, rid), e in sorted(want.items()):
                 fh.write("\t".join((art, rid) + e) + "\n")
         print(f"✓ wrote {LOCK}: {len(want)} entries for {len(ids)} cited ids ({len(changes)} changed)")

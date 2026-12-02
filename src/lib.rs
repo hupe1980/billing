@@ -43,4 +43,4 @@ pub use tariff::{
     Tiers, TransactionFee, nearest_rank, rate_by_key, rate_series,
 };
 pub use terms::{EarlyPaymentDiscount, InterestSegment, late_payment_interest};
-pub use vat::{Exemption, TaxCategory, Vat, VatError, VatGroup, split_gross};
+pub use vat::{Exemption, TaxCategory, Vat, VatError, VatGroup, split_gross, split_gross_lines};
