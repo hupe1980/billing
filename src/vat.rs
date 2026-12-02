@@ -644,7 +644,7 @@ pub(crate) fn units_exact(num: &[Decimal], den: &[Decimal], scale: AmountScale) 
             let d = d.normalize();
             neg ^= d.is_sign_negative() && !d.is_zero();
             m = m
-                .checked_mul(U256::from_u128(d.mantissa().unsigned_abs()))
+                .checked_mul(d.mantissa().unsigned_abs())
                 .ok_or_else(overflow)?;
             s = s.checked_add(d.scale()).ok_or_else(overflow)?;
         }

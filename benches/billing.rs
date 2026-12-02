@@ -9,7 +9,7 @@ use std::hint::black_box;
 use billing::{
     Aggregation, Amount, AmountScale, Billed, Currency, Document, Line, Percent, Percentile, Price,
     Quantity, Sample, Tariff, Tier, Tiers, TransactionFee, UnitPrice, Vat, rate_series, split,
-    split_matrix,
+    split_gross, split_matrix,
 };
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rust_decimal::{Decimal, dec};
@@ -60,6 +60,14 @@ fn amount(c: &mut Criterion) {
         b.iter(|| AmountScale::EN16931.reduce::<5>(black_box(dec!(10.02629)) * dec!(0.19)))
     });
     g.bench_function("display", |b| b.iter(|| black_box(y).to_string()));
+    let vat = Vat::standard(Percent::new(dec!(19))).expect("valid rate");
+    g.bench_function("split_gross", |b| {
+        b.iter(|| split_gross(black_box(dec!(9.99)), &vat, AmountScale::EN16931))
+    });
+    let price = Price::new(dec!(0.123456789));
+    g.bench_function("price display {:.4}", |b| {
+        b.iter(|| format!("{:.4}", black_box(price)))
+    });
     g.finish();
 }
 

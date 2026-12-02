@@ -73,6 +73,7 @@ assert_eq!(twice.kind(), &ErrorKind::ConflictingSetting { setting: "default_vat"
 | No domain assumptions | no default currency, scale, VAT rate, unit or cash increment |
 | No header | numbers, dates, parties, type codes and text belong to `en16931` |
 | `no_std`, no I/O, no `unsafe` | `#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`; `just nostd` builds for a bare-metal target |
+| Small on WebAssembly | reference `wasm32` consumers held to byte budgets by `just size` |
 | Two runtime dependencies | `rust_decimal` and optional `serde`, checked by `just deps-check` |
 
 ## How correctness is checked

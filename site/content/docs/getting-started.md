@@ -17,6 +17,11 @@ cargo add --dev rust_decimal --features macros
 (re-exported as `billing::Decimal`). MSRV 1.85. The optional `serde` feature
 serialises decimals as strings, and deserialising a `Document` re-runs `build()`.
 
+It builds for `wasm32-unknown-unknown`: with `opt-level = "z"`, fat LTO and
+`panic = "abort"`, parsing, adding and printing amounts costs about 30 KB, splitting a
+gross price by VAT about 16 KB. Only `split_gross`, `Vat::tax` and `reduce_ratio` link
+the 256-bit arithmetic.
+
 ## A first invoice
 
 A three-tier water tariff, billed on 28.5 m³, with 7 % VAT.

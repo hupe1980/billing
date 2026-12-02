@@ -1,6 +1,6 @@
 +++
 title = "Migrating"
-description = "What to change when upgrading: 0.16 → 0.17, then 0.15 → 0.16. Breaking releases have no deprecation shims; the CHANGELOG has the full old → new tables."
+description = "What to change when upgrading: 0.17 → 0.18, 0.16 → 0.17, then 0.15 → 0.16. Breaking releases have no deprecation shims; the CHANGELOG has the full old → new tables."
 weight = 140
 +++
 
@@ -8,6 +8,18 @@ Breaking releases have no deprecation shims: a removed name is gone, so the comp
 lists every affected site. The
 [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md) has the full
 old → new tables.
+
+## From 0.17
+
+Nothing to change: 0.18 adds API, and its one behaviour change only widens what is
+accepted.
+
+- **Replace your own exact-arithmetic helpers** with `billing::exact::{add, sub, mul}`
+  ([Amounts](@/docs/amounts.md#exact)): exact or refused, at `Decimal`'s own scale.
+- **Strings-only decimals accept trailing zeros by value** wherever a `Decimal`
+  cannot carry them: `"11.0000000000000000000000000000"` (28 decimals, too wide for
+  the mantissa) is 11 instead of an `ExcessPrecision` error. Every value 0.17
+  accepted reads exactly as before.
 
 ## From 0.16
 

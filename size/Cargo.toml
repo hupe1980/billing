@@ -1,0 +1,31 @@
+# Reference consumers for the WebAssembly size budget (`just size`). Each feature
+# builds a tiny cdylib that links billing the way a size-budgeted consumer does,
+# under the profile such a consumer ships with. Not part of the published crate.
+[package]
+name = "billing-size"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+# Parse, add, export at a scale, display an amount: never reduces a ratio, so it
+# must link none of the 256-bit arithmetic.
+minimal = []
+# telco's verifier calls: AmountScale, Percent, Vat, split_gross, Percent display.
+vat = []
+
+[dependencies]
+billing = { path = ".." }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

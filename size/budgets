@@ -1,0 +1,9 @@
+# Byte budgets for the reference consumers in size/ (`just size`, CI job `size`).
+# Recorded at the stripped size measured on rustc 1.100.0 (stable, 2026-12-02)
+# plus ≤ 2 %: at most 5 % above a measurement (spec 032 FR-004), so a regression
+# larger than toolchain noise fails CI. Raising a budget is a reviewed change:
+# say what grew and why in the commit.
+#
+# consumer  bytes      measured   (0.17.0)  (0.16.0)
+minimal     30850    # 30388      31151     —
+vat         16200    # 15880      16042     16350

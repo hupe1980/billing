@@ -79,6 +79,37 @@ assert_eq!(twice, Amount::parse("1.91")?);
 Inside a document every leaf — line net, allowance, charge, group tax — is reduced
 this way, from its exact value.
 
+## Exact arithmetic on your own decimals {#exact}
+
+When you compute with your own `Decimal`s — an adjustment, a fee, a quantity times a
+unit price — `Decimal`'s `checked_add` and `checked_mul` still **round** when the exact
+result needs more than 28 decimals or 96 mantissa bits. `billing::exact` returns the
+exact result or refuses:
+
+```rust
+use billing::{Decimal, ErrorKind, exact};
+use rust_decimal::dec;
+
+// quantity × unit price − already billed, every step exact or an error.
+let net = exact::mul(dec!(3.5), dec!(12.40))?;
+let adjustment = exact::sub(net, dec!(40.00))?;
+assert_eq!(adjustment, dec!(3.400));
+
+// Decimal would answer Decimal::MAX here; the exact difference needs 30 digits.
+let err = exact::sub(Decimal::MAX, dec!(0.1)).unwrap_err();
+assert!(matches!(err.kind(), ErrorKind::ExcessPrecision { .. }));
+// Decimal would answer 0 here (1e-28 × 0.5 needs 29 decimals).
+assert!(exact::mul(Decimal::new(1, 28), dec!(0.5)).is_err());
+```
+
+| Outcome | When |
+|---|---|
+| `Ok(x)` | `x` is the exact result, at `Decimal`'s own scale (`2.50 × 4 = 10.00`) |
+| `Err(Overflow)` | outside ±`Decimal::MAX` |
+| `Err(ExcessPrecision { value, decimals })` | in range, but too many digits; `value` is what `Decimal` would have rounded to |
+
+There is no `exact::div`: to divide, round once with `reduce_ratio` (above).
+
 ## Overflow is visible, never silent
 
 | Operation | On overflow |
@@ -87,6 +118,7 @@ this way, from its exact value.
 | `checked_add`, `checked_sub`, `checked_neg`, `checked_abs`, `checked_sum` | `Err(Overflow)` |
 | `parse`, `from_decimal`, `from_decimal_rounded`, `round_to`, `round_to_increment`, `rescale`, `exact`, `split` | `Err`, never a panic |
 | `AmountScale::reduce`, `reduce_ratio`, `round`, `decimal`, `minor_units` | `Err`, never a panic |
+| `exact::add`, `exact::sub`, `exact::mul` | `Err`, never a panic, never a rounded value |
 
 Use the `checked_*` family for anything fed by untrusted input.
 

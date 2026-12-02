@@ -495,3 +495,238 @@ fn decimal_str_keeps_a_written_scale_of_28() {
     let p: Percent = serde_json::from_str("\"1.5000000000000000000000000000\"").unwrap();
     assert_eq!(p.value().scale(), 28);
 }
+
+// ── 032: display and grammar are byte-identical to 0.17 (SR-001, SR-004) ──
+
+/// The display oracle: rust_decimal's own half-away-from-zero rounding and its
+/// own `Display`, then zero padding — none of it billing's code.
+fn display_oracle(x: Decimal, precision: Option<usize>, suffix: &str) -> String {
+    use rust_decimal::RoundingStrategy::MidpointAwayFromZero;
+    let r = match precision {
+        Some(p) => x.round_dp_with_strategy(u32::try_from(p).unwrap(), MidpointAwayFromZero),
+        None => x,
+    };
+    let mut text = r.abs().to_string();
+    if let Some(p) = precision {
+        let frac = text.split_once('.').map_or(0, |(_, f)| f.len());
+        if p > frac {
+            if frac == 0 {
+                text.push('.');
+            }
+            text.extend(core::iter::repeat_n('0', p - frac));
+        }
+    }
+    let sign = if r.is_sign_negative() && !r.is_zero() {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}{text}{suffix}")
+}
+
+/// 0.17's grammar, verbatim (char patterns and all), as the oracle for the
+/// byte-level rewrite. `Err` carries a tag for the error kind.
+fn grammar_oracle(s: &str) -> Result<Decimal, String> {
+    let (negative, body) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let (int, frac) = match body.split_once('.') {
+        Some((i, f)) => {
+            if f.is_empty() {
+                return Err("malformed".into());
+            }
+            (i, f)
+        }
+        None => (body, ""),
+    };
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || !digits(int) || !digits(frac) {
+        return Err("malformed".into());
+    }
+    let written = s.trim_start_matches(['+', '-']);
+    let trimmed;
+    let unsigned = if frac.len() > 28 {
+        let f = frac.trim_end_matches('0');
+        let keep = f.len().max(1).min(frac.len());
+        trimmed = format!("{int}.{}", &frac[..keep]);
+        trimmed.as_str()
+    } else {
+        written
+    };
+    match Decimal::from_str_exact(unsigned) {
+        Ok(d) => Ok(if negative { -d } else { d }),
+        Err(_) => {
+            if int.trim_start_matches('0').len() > 28 {
+                return Err("overflow".into());
+            }
+            match unsigned.parse::<Decimal>() {
+                Ok(r) => Err(format!("excess {}", if negative { -r } else { r })),
+                Err(_) => Err("overflow".into()),
+            }
+        }
+    }
+}
+
+/// Decimal text without sign noise, leading or trailing zeros: "-007.50" →
+/// "-7.5", "-0.0" → "0". Equal canonical texts are equal values.
+fn canonical(text: &str) -> String {
+    let (neg, body) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let int = int.trim_start_matches('0');
+    let frac = frac.trim_end_matches('0');
+    let int = if int.is_empty() { "0" } else { int };
+    let digits = if frac.is_empty() {
+        int.to_string()
+    } else {
+        format!("{int}.{frac}")
+    };
+    if neg && digits != "0" {
+        format!("-{digits}")
+    } else {
+        digits
+    }
+}
+
+fn tag(e: &billing::Error) -> String {
+    match e.kind() {
+        ErrorKind::Malformed { .. } => "malformed".into(),
+        ErrorKind::Overflow => "overflow".into(),
+        ErrorKind::ExcessPrecision { value, .. } => format!("excess {value}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Text in and near the grammar: signs, zero runs, long fractions, lone points.
+fn grammar_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "[+-]?[0-9]{0,32}(\\.[0-9]{0,36})?",
+        "[+-]?0{0,3}[1-9]{0,3}\\.[0-9]{0,3}0{20,40}",
+        "[+-]{0,2}[0-9.eE_, ]{0,12}",
+        any::<String>(),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4_000))]
+
+    /// SR-001: `Price` and `Percent` print what the oracle prints, for every
+    /// value and precision 0..=40, with and without width.
+    #[test]
+    fn display_matches_oracle(x in any_decimal(), p in 0usize..=40) {
+        let price = Price::new(x);
+        prop_assert_eq!(format!("{price}"), display_oracle(x, None, ""));
+        prop_assert_eq!(format!("{price:.p$}"), display_oracle(x, Some(p), ""));
+        let pct = Percent::new(x);
+        let n = x.normalize();
+        prop_assert_eq!(format!("{pct}"), display_oracle(n, None, " %"));
+        prop_assert_eq!(format!("{pct:.p$}"), display_oracle(n, Some(p), " %"));
+        let want = display_oracle(x, Some(p), "");
+        prop_assert_eq!(format!("{price:>60.p$}"), format!("{want:>60}"));
+        let plus = if want.starts_with('-') { want.clone() } else { format!("+{want}") };
+        prop_assert_eq!(format!("{price:+.p$}"), plus);
+    }
+
+    /// SR-001: the byte-level grammar accepts, refuses and reads exactly what
+    /// 0.17 did — through `decimal_str` (the crate's decimal parser) and
+    /// `Amount::parse`.
+    #[test]
+    fn grammar_matches_0_17(s in grammar_text()) {
+        let want = grammar_oracle(&s);
+        #[cfg(feature = "serde")]
+        {
+            #[derive(serde::Deserialize)]
+            struct W(#[serde(with = "billing::decimal_str")] Decimal);
+            let json = serde_json::to_string(&s).unwrap();
+            let got = serde_json::from_str::<W>(&json).map(|w| w.0).map_err(|e| e.to_string());
+            match (&want, &got) {
+                (Ok(a), Ok(b)) => {
+                    prop_assert_eq!(a, b);
+                    prop_assert_eq!(a.scale(), b.scale());
+                }
+                (Err(_), Err(_)) => {}
+                // 0.18 accepts values 0.17 refused for trailing zeros the
+                // mantissa cannot carry: the accepted value must be the
+                // written one, digit for digit.
+                (Err(t), Ok(b)) if t != "malformed" => {
+                    prop_assert_eq!(canonical(&s), canonical(&b.to_string()), "{:?}", s);
+                }
+                _ => prop_assert!(false, "{s:?}: oracle {want:?}, decimal_str {got:?}"),
+            }
+        }
+        let amount = Amount::<5>::parse(&s);
+        match &want {
+            Err(t) if t == "malformed" => {
+                prop_assert_eq!(tag(&amount.unwrap_err()), "malformed");
+            }
+            Ok(d) => match (Amount::<5>::from_decimal(*d), &amount) {
+                (Ok(a), Ok(b)) => prop_assert_eq!(a, *b),
+                (Err(a), Err(b)) => prop_assert_eq!(tag(&a), tag(b)),
+                (a, b) => prop_assert!(false, "{s:?}: from_decimal {a:?}, parse {b:?}"),
+            },
+            // Out of `Decimal`'s reach as written: `Amount::parse` reads by
+            // value at its own precision; it must not panic, and a value it
+            // accepts is the written one.
+            Err(_) => {
+                if let Ok(a) = amount {
+                    prop_assert_eq!(canonical(&s), canonical(&a.to_string()));
+                }
+            }
+        }
+    }
+}
+
+/// SR-001 named cases: 0.17's display and grammar, pinned.
+#[test]
+fn display_and_grammar_pinned_from_0_17() {
+    assert_eq!(format!("{:.2}", Price::new(dec!(0.125))), "0.13");
+    assert_eq!(format!("{:.4}", Price::new(dec!(0.3))), "0.3000");
+    assert_eq!(format!("{:.2}", Price::new(dec!(-0.004))), "0.00");
+    assert_eq!(format!("{:.0}", Price::new(dec!(-2.5))), "-3");
+    assert_eq!(format!("{}", Price::new(dec!(-0.50))), "-0.50");
+    assert_eq!(
+        format!("{}", Price::new(Decimal::new(1, 28))),
+        "0.0000000000000000000000000001"
+    );
+    assert_eq!(Percent::new(dec!(19.00)).to_string(), "19 %");
+    assert_eq!(format!("{:.1}", Percent::new(dec!(19))), "19.0 %");
+    assert_eq!(format!("{:>6}|", Percent::new(dec!(19))), "  19 %|");
+    assert_eq!(format!("{:.0}", Percent::new(dec!(7.5))), "8 %");
+    let _ = format!("{:.3}", Price::new(Decimal::MAX));
+    for (s, ok) in [
+        ("1.50000000000000000000000000000", true),
+        ("+1", true),
+        ("-0.001", true),
+        ("007.100", true),
+        ("1.", false),
+        (".5", false),
+        ("1e3", false),
+        ("1_000", false),
+        ("--1", false),
+        ("1.\u{e9}", false),
+        // 0.18: trailing zeros the 96-bit mantissa cannot carry are accepted
+        // by value (0.17 refused them with ExcessPrecision).
+        ("11.0000000000000000000000000000", true),
+    ] {
+        assert_eq!(Amount::<5>::parse(s).is_ok(), ok, "{s}");
+    }
+    #[cfg(feature = "serde")]
+    {
+        #[derive(serde::Deserialize)]
+        struct W(#[serde(with = "billing::decimal_str")] Decimal);
+        let read = |s: &str| serde_json::from_str::<W>(&format!("{s:?}")).map(|w| w.0);
+        let eleven = read("11.0000000000000000000000000000").unwrap();
+        assert_eq!((eleven, eleven.scale()), (dec!(11), 1));
+        assert_eq!(
+            read("79228162514264337593543950335.0").unwrap(),
+            Decimal::MAX
+        );
+        assert_eq!(read("1.50").unwrap().scale(), 2);
+        assert!(read("1.0000000000000000000000000000001").is_err());
+    }
+}
