@@ -28,8 +28,37 @@ means under semver, and this crate uses it. In exchange:
 6. `cargo-semver-checks` runs in CI, so an unintended API break fails the build
    rather than shipping.
 
-Pin exactly (`billing = "=0.18.0"`) if you need to schedule migrations yourself;
-`"0.18"` will pick up `0.18.x` patch fixes only.
+Pin exactly (`billing = "=0.19.0"`) if you need to schedule migrations yourself;
+`"0.19"` will pick up `0.19.x` patch fixes only.
+
+## [0.19.0] — 2026-12-02
+
+**Additive release**: one net per line of a gross-priced VAT group, and the cited
+rules re-pinned to CEN `validation-1.3.17` and Peppol `3.1.0`.
+
+### ⚠️ Silent changes
+
+- **`rule()` for categories `L` and `M` returns the 1.3.17 ids**: `BR-IG-05`/`BR-IG-10`
+  (IGIC) and `BR-IP-05`/`BR-IP-10` (IPSI), was `BR-AF-*`/`BR-AG-*`. Validators still
+  built on CEN 1.3.16 (Peppol ≤ 3.0.22, XRechnung configuration 2026-08-31) report the
+  old ids.
+
+### Added
+
+- `split_gross_lines(gross, vat, scale)`: the nets of a gross group's lines and the
+  group's tax. `(Σ nets, tax)` is `split_gross` of the sum; each net is the floor or
+  ceiling of its exact net `grossᵢ × 100 / (100 + r)`; largest remainder, ties to the
+  lower index. Mixed signs and zero-sum groups work: `[49.99, 4.99, −5.00]` at 19 % →
+  `[42.01, 4.19, −4.20]`, tax 7.98.
+
+### Changed
+
+- Citation pins: CEN `validation-1.3.16` → `validation-1.3.17`, Peppol `v3.0.20` →
+  `3.1.0`. Renamed ids were matched by (context, `test`, flag): `BR-AF-05/08/10` →
+  `BR-IG-05/08/10`, `BR-AG-05/08/10` → `BR-IP-05/08/10`. Changed `test`s that move no
+  answer here: `BR-CL-04/05/08/10/22` (code lists), `PEPPOL-EN16931-P0100`/`P0112`
+  (document types).
+- `citations.lock` also pins the sha256 of every artefact file the check reads.
 
 ## [0.18.0] — 2026-12-02
 

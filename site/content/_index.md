@@ -110,7 +110,8 @@ the tax rounded once per group.
 ### Gross prices
 
 `split_gross` turns a shelf price into net and tax once; the halves re-add
-exactly.
+exactly. `split_gross_lines` gives every line of a gross bill its net, discounts
+included.
 
 [Gross prices →](docs/gross-pricing/)
 
@@ -157,7 +158,7 @@ is no `validate()`.
 ### Rules, cited
 
 Every error says why, where and which EN 16931 or Peppol rule it enforces; each rule
-id is hash-locked against the pinned Schematron.
+id and Schematron file is hash-locked against the pinned artefacts.
 
 </article>
 <article>

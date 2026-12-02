@@ -7,6 +7,7 @@
 //! module holds the attribute; [`Document`](crate::Document) does the grouping.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 use rust_decimal::Decimal;
@@ -43,9 +44,11 @@ pub enum TaxCategory {
     /// `O` — not subject to VAT: no rate is stated (BR-O-05), reason required
     /// (BR-O-10), and no other group may coexist (BR-O-11).
     OutOfScope,
-    /// `L` — Canary Islands IGIC (rate ≥ 0, BR-AF-05).
+    /// `L` — Canary Islands IGIC (rate ≥ 0, BR-IG-05; `BR-AF-05` before CEN
+    /// `validation-1.3.17`).
     CanaryIslands,
-    /// `M` — Ceuta and Melilla IPSI (rate ≥ 0, BR-AG-05).
+    /// `M` — Ceuta and Melilla IPSI (rate ≥ 0, BR-IP-05; `BR-AG-05` before CEN
+    /// `validation-1.3.17`).
     CeutaMelilla,
     /// `B` — Italian split payment: taxed normally, never beside `S` (BR-B-02).
     SplitPayment,
@@ -200,7 +203,7 @@ impl Exemption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VatError {
     /// The rate is not allowed for the category (BR-S-05: > 0; BR-Z-05 and
-    /// siblings: = 0; BR-AF-05/BR-AG-05: ≥ 0).
+    /// siblings: = 0; BR-IG-05/BR-IP-05: ≥ 0).
     Rate {
         /// The category.
         category: TaxCategory,
@@ -241,8 +244,8 @@ impl VatError {
                 C::IntraCommunity => Some("BR-IC-05"),
                 C::Export => Some("BR-G-05"),
                 C::OutOfScope => Some("BR-O-05"),
-                C::CanaryIslands => Some("BR-AF-05"),
-                C::CeutaMelilla => Some("BR-AG-05"),
+                C::CanaryIslands => Some("BR-IG-05"),
+                C::CeutaMelilla => Some("BR-IP-05"),
                 C::SplitPayment => None,
             },
             Self::ExemptionRequired { category } => match category {
@@ -256,8 +259,8 @@ impl VatError {
             Self::ExemptionForbidden { category } => match category {
                 C::Standard => Some("BR-S-10"),
                 C::ZeroRated => Some("BR-Z-10"),
-                C::CanaryIslands => Some("BR-AF-10"),
-                C::CeutaMelilla => Some("BR-AG-10"),
+                C::CanaryIslands => Some("BR-IG-10"),
+                C::CeutaMelilla => Some("BR-IP-10"),
                 _ => None,
             },
             Self::Constructor { .. } => None,
@@ -625,6 +628,99 @@ pub fn split_gross(gross: Decimal, vat: &Vat, scale: AmountScale) -> Result<(Amo
     Ok((g.checked_sub(tax)?, tax))
 }
 
+/// Split the tax-inclusive lines of one VAT group into one net per line and the
+/// group's tax: the group is [`split_gross`] of the lines' sum, and its net is
+/// spread so the lines add up to it exactly. Lines may have either sign; a group
+/// that sums to zero works.
+///
+/// Guarantees, with `qᵢ = grossᵢ × 100 / (100 + r)` (the line's exact net) in
+/// units of `10^-decimals`:
+///
+/// * **The group**: `(Σ nets, tax) == split_gross(Σ gross)`, under every
+///   rounding mode. The tax is within one unit of `round(Σ nets × r / 100)`,
+///   which `BR-CO-17` accepts.
+/// * **Quota**: each net is `⌊qᵢ⌋` or `⌈qᵢ⌉`; a whole `qᵢ` is exact, a zero line
+///   is zero.
+/// * **Ties**: the extra units go to the largest remainders, ties to the lower
+///   index. When every remainder is distinct, reordering the lines reorders the
+///   nets the same way.
+///
+/// Use it when the gross is fixed, as on a consumer bill, and you emit BT-131 per
+/// line and BT-116/117 per rate. A [`Document`](crate::Document) built from net
+/// lines derives the tax from the net instead, so its gross can miss the shelf
+/// sum by a cent.
+///
+/// ```
+/// use billing::{Amount, AmountScale, Percent, Vat, split_gross_lines};
+/// use rust_decimal::dec;
+///
+/// let vat = Vat::standard(Percent::new(dec!(19)))?;
+/// let (nets, tax) = split_gross_lines(&[dec!(49.99), dec!(4.99), dec!(-5.00)], &vat, AmountScale::EN16931)?;
+/// assert_eq!(nets, ["42.01", "4.19", "-4.20"].map(|n| Amount::parse(n).unwrap()));
+/// assert_eq!(tax, Amount::parse("7.98")?); // 49.98 = 42.00 + 7.98
+/// # Ok::<(), billing::Error>(())
+/// ```
+///
+/// # Errors
+/// [`ErrorKind::ExcessPrecision`] at [`Location::Line`](crate::Location::Line)
+/// for a line that does not fit `scale`; [`ErrorKind::Overflow`] if the sum or an
+/// integer product leaves its range.
+pub fn split_gross_lines(
+    gross: &[Decimal],
+    vat: &Vat,
+    scale: AmountScale,
+) -> Result<(Vec<Amount>, Amount)> {
+    use crate::Location;
+    let decimals = scale.check()?;
+    let overflow = || Error::from(ErrorKind::Overflow);
+    let units = gross
+        .iter()
+        .enumerate()
+        .map(|(i, &g)| {
+            crate::amount::to_units(g, decimals, None).map_err(|e| e.at(Location::Line(i)))
+        })
+        .collect::<Result<Vec<i128>>>()?;
+    let total = units
+        .iter()
+        .try_fold(0i128, |a, &u| a.checked_add(u))
+        .ok_or_else(overflow)?;
+    let total =
+        Decimal::try_from_i128_with_scale(total, u32::from(decimals)).map_err(|_| overflow())?;
+    let (net, tax) = split_gross(total, vat, scale)?;
+    // qᵢ = gᵢ·100·10^s / D, with 100 + r = D / 10^s.
+    let base = Decimal::ONE_HUNDRED
+        .checked_add(vat.rate_percent)
+        .ok_or_else(overflow)?
+        .normalize();
+    let den = base.mantissa();
+    let factor = crate::decimal::pow10(base.scale())
+        .and_then(|f| f.checked_mul(100))
+        .ok_or_else(overflow)?;
+    let mut floors = Vec::with_capacity(units.len());
+    let mut rems = Vec::with_capacity(units.len());
+    for &u in &units {
+        let n = u.checked_mul(factor).ok_or_else(overflow)?;
+        floors.push(n.div_euclid(den));
+        rems.push(n.rem_euclid(den));
+    }
+    let net_units = crate::amount::to_units(net.to_decimal(), decimals, None)?;
+    let floor_sum = floors
+        .iter()
+        .try_fold(0i128, |a, &f| a.checked_add(f))
+        .ok_or_else(overflow)?;
+    // 0 ≤ extra ≤ the number of non-zero remainders, because |net − Σq| < 1 unit.
+    let candidates = rems.iter().filter(|&&r| r != 0).count();
+    let extra = usize::try_from(net_units - floor_sum)
+        .ok()
+        .filter(|&e| e <= candidates)
+        .ok_or_else(overflow)?;
+    let nets = crate::split::hand_out(floors, &rems, extra, |i| rems[i])
+        .into_iter()
+        .map(|n| units_to_amount(n, scale))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((nets, tax))
+}
+
 /// `round(Π num / Π den)` at `scale`, exactly: integer arithmetic on the
 /// mantissas, one rounding. [`ErrorKind::Overflow`] past `i128`,
 /// [`ErrorKind::DivisionByZero`] for a zero denominator.
@@ -700,8 +796,8 @@ mod tests {
         let forbidden = [
             (C::Standard, Some("BR-S-10")),
             (C::ZeroRated, Some("BR-Z-10")),
-            (C::CanaryIslands, Some("BR-AF-10")),
-            (C::CeutaMelilla, Some("BR-AG-10")),
+            (C::CanaryIslands, Some("BR-IG-10")),
+            (C::CeutaMelilla, Some("BR-IP-10")),
             (C::Exempt, None),
         ];
         for (category, rule) in forbidden {
@@ -719,8 +815,8 @@ mod tests {
             (C::IntraCommunity, Some("BR-IC-05")),
             (C::Export, Some("BR-G-05")),
             (C::OutOfScope, Some("BR-O-05")),
-            (C::CanaryIslands, Some("BR-AF-05")),
-            (C::CeutaMelilla, Some("BR-AG-05")),
+            (C::CanaryIslands, Some("BR-IG-05")),
+            (C::CeutaMelilla, Some("BR-IP-05")),
             (C::SplitPayment, None),
         ];
         for (category, rule) in rate {

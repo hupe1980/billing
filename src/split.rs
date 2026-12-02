@@ -1,4 +1,5 @@
-//! [`split`] and [`split_matrix`]: the crate's only apportionment.
+//! [`split`] and [`split_matrix`], and [`hand_out`], the crate's one largest-remainder
+//! step (also behind [`split_gross_lines`](crate::split_gross_lines)).
 //!
 //! Both work on integers: the total becomes a count of `10^-decimals` units and
 //! the weights become integers over their common scale, so every quota
@@ -74,15 +75,26 @@ fn row(total: i128, w: &Weights) -> Result<Row> {
     })
 }
 
-/// Give one extra unit to the first `extra` of the candidates (non-zero
-/// remainder) ordered by `key` descending, then index ascending; apply the sign.
-fn finish(r: &Row, key: impl Fn(usize) -> i128) -> Vec<i128> {
-    let mut order: Vec<usize> = (0..r.rems.len()).filter(|&i| r.rems[i] != 0).collect();
+/// The crate's one largest-remainder step: one extra unit to each of the first
+/// `extra` candidates (non-zero `rems`), ordered by `key` descending, then index
+/// ascending. The caller guarantees `extra ≤` the number of candidates.
+pub(crate) fn hand_out(
+    mut floors: Vec<i128>,
+    rems: &[i128],
+    extra: usize,
+    key: impl Fn(usize) -> i128,
+) -> Vec<i128> {
+    let mut order: Vec<usize> = (0..rems.len()).filter(|&i| rems[i] != 0).collect();
     order.sort_by(|&a, &b| key(b).cmp(&key(a)).then(a.cmp(&b)));
-    let mut parts = r.floors.clone();
-    for &i in order.iter().take(r.extra) {
-        parts[i] += 1;
+    for &i in order.iter().take(extra) {
+        floors[i] += 1;
     }
+    floors
+}
+
+/// [`hand_out`] over a row, then the row's sign.
+fn finish(r: &Row, key: impl Fn(usize) -> i128) -> Vec<i128> {
+    let mut parts = hand_out(r.floors.clone(), &r.rems, r.extra, key);
     if r.negative {
         for p in &mut parts {
             *p = -*p;
