@@ -115,6 +115,22 @@ fn a_product_between_2_pow_127_and_2_pow_128_is_exact() {
     }
 }
 
+/// 0.19.0 returned these at another scale than `Decimal` (values were right).
+#[test]
+fn a_result_has_decimals_own_scale() {
+    let (a, b) = (
+        dec!(156250.000000000000000000),
+        dec!(2596058650764609350604279112.0),
+    );
+    let sum = exact::add(a, b).unwrap();
+    assert_eq!(
+        (sum, sum.scale()),
+        (dec!(2596058650764609350604435362.0), 1)
+    );
+    let zero = exact::mul(dec!(0), dec!(0.00)).unwrap();
+    assert_eq!((zero, zero.scale()), (Decimal::ZERO, 0));
+}
+
 #[test]
 fn the_range_edges_of_a_product() {
     assert_eq!(
