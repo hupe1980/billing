@@ -65,6 +65,11 @@ zero product at a scale other than `Decimal`'s. Reported by en16931.
   removed: a full sweep took tens of minutes for a crate this size. Named regressions,
   oracle properties and fuzzing remain.
 
+### Docs
+
+- The site's per-release *Migrating* page is gone; each release's old → new table is
+  in this file.
+
 ## [0.19.0] — 2026-12-02
 
 **Additive release**: one net per line of a gross-priced VAT group, and the cited
