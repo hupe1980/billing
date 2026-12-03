@@ -107,4 +107,4 @@ assert_eq!(s.minor_units(doc.payable())?, 34510);           // cents
 | deduct advances, cash-round, report VAT in another currency | [Settlement](../settlement/) |
 | compute Skonto or late-payment interest | [Payment terms](../payment-terms/) |
 | handle errors | [Errors](../errors/) |
-| upgrade from an earlier release | [Migrating](../migrating/) |
+| upgrade from an earlier release | the [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md) |
