@@ -61,6 +61,9 @@ zero product at a scale other than `Decimal`'s. Reported by en16931.
   `Decimal` arithmetic): an accepted value must be the exact one, a refusal must be
   owed. Its generators include mantissas `2^a · 5^b`, the class random mantissas
   miss. Adapted from en16931's `arith_oracle.rs`.
+- Mutation testing (`cargo-mutants`, `just mutants*`, its baseline and profile) is
+  removed: a full sweep took tens of minutes for a crate this size. Named regressions,
+  oracle properties and fuzzing remain.
 
 ## [0.19.0] — 2026-12-02
 

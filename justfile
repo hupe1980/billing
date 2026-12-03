@@ -171,46 +171,6 @@ fuzz TARGET SECS="60":
     cargo +nightly fuzz run --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" {{ TARGET }} "{{ justfile_directory() }}/target/fuzz-corpus/{{ TARGET }}" \
         "{{ justfile_directory() }}/fuzz/corpus/{{ TARGET }}" -- -max_total_time={{ SECS }}
 
-# ── Mutation testing (cargo-mutants; config in .cargo/mutants.toml) ───────────
-# Local only: the full sweep (`mutants-gate`) before a release, `mutants-diff` while working.
-# Baseline entries are `survivor  # reason`; the comparator strips the reason.
-
-mutants *ARGS:
-    cargo mutants -j "${CARGO_MUTANTS_JOBS:-$(just _cores)}" {{ ARGS }}
-
-# Full sweep; FAIL on a new survivor and on a recorded one that is now caught.
-mutants-gate:
-    #!/usr/bin/env bash
-    set -uo pipefail
-    rm -rf target/mutants-full
-    cargo mutants -j "${CARGO_MUTANTS_JOBS:-$(just _cores)}" --output target/mutants-full
-    just _mutants-check target/mutants-full exact $?
-
-# Mutate only the lines DIFF touches; FAIL on any survivor the baseline does not record.
-mutants-diff-gate DIFF:
-    #!/usr/bin/env bash
-    set -uo pipefail
-    rm -rf target/mutants-diff
-    cargo mutants --no-shuffle -vV --in-diff {{ DIFF }} -j "${CARGO_MUTANTS_JOBS:-$(just _cores)}" --output target/mutants-diff
-    just _mutants-check target/mutants-diff subset $?
-
-# The pre-push form of the CI job.
-mutants-diff BASE="origin/main":
-    mkdir -p target && git diff {{ BASE }}.. > target/mutants.diff
-    just mutants-diff-gate target/mutants.diff
-
-# Rewrite the baseline from the last full sweep, keeping every recorded reason.
-mutants-baseline-update:
-    python3 -I scripts/mutants.py update
-
-[private]
-_cores:
-    @n=$( (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4) ); echo $(( n / 2 > 0 ? n / 2 : 1 ))
-
-[private]
-_mutants-check OUTDIR MODE STATUS:
-    python3 -I scripts/mutants.py check {{ OUTDIR }} {{ MODE }} {{ STATUS }}
-
 # ── Citations (constitution IV) ───────────────────────────────────────────────
 # Every rule id cited in src/, the README, the site, tests, examples and benches must
 # exist in the pinned artefacts, and its (context, test, flag), binding parameters
@@ -250,9 +210,9 @@ concepts-check:
 # ── CI and release ────────────────────────────────────────────────────────────
 
 # The local core of CI. Not here: test-msrv, minimal-versions, semver, deny, fuzz-build
-# (toolchains/tools), and mutants-gate (tens of minutes; run before a release).
+# (toolchains/tools).
 ci: fmt-check lint doc-build test test-doc test-no-features nostd deps-check check-citations size
-    @echo "✓ local CI core passed. Before release: just test-msrv minimal-versions mutants-gate"
+    @echo "✓ local CI core passed. Before release: just test-msrv minimal-versions semver deny fuzz-build site-verify"
 
 release-dry-run:
     cargo publish --dry-run

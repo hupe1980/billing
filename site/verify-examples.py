@@ -71,9 +71,8 @@ rc = subprocess.call(
 )
 
 # Remove it again. Leaving it in `tests/` would add a test binary that every
-# `cargo test` rebuilds and every mutation-testing run rebuilds ~1000 times — for a
-# target that checks documentation rather than behaviour. It is regenerated in under
-# a second whenever this script runs.
+# `cargo test` rebuilds, for a target that checks documentation rather than
+# behaviour. It is regenerated in under a second whenever this script runs.
 if rc == 0:
     OUT.unlink(missing_ok=True)
 else:
