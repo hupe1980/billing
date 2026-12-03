@@ -22,7 +22,7 @@ Every Rust example here is compiled and run against the crate.
   [Allowances, charges and levies](tax-and-discounts/).
 - **Emitting EN 16931** (XRechnung, Peppol BIS, ZUGFeRD, Factur-X):
   [The totals chain](totals/), [VAT](vat-breakdown/), [Errors](errors/).
-- **Upgrading:** [Migrating](migrating/).
+- **Upgrading:** the [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md) (old → new per release).
 
 Every rule id cited here exists in the pinned CEN, Peppol or KoSIT Schematron and is
 hash-locked in `citations.lock`. This is not legal or tax advice.

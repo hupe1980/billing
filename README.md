@@ -175,11 +175,10 @@ Neither crate is a dependency of `billing`.
   follows `rust_decimal`'s serde, which accepts JSON numbers.
 - **Dependencies**: `rust_decimal` ≥ 1.43 and optional `serde`.
 
-## Migrating
+## Upgrading
 
-Breaking releases have no deprecation shims. What to change per release is in the
-[migration guide](https://hupe1980.github.io/billing/docs/migrating/); the full tables
-are in the [CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
+Breaking releases have no deprecation shims. Each release's old → new table is in the
+[CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
 
 ## License
 

@@ -1,6 +1,6 @@
 [package]
 name        = "billing"
-version     = "0.19.0"
+version     = "0.19.1"
 edition     = "2024"
 rust-version = "1.85"
 authors     = ["hupe1980"]
@@ -58,10 +58,3 @@ serde_json   = "1.0.100"
 [[bench]]
 name    = "billing"
 harness = false
-
-# Profile for `cargo mutants` (.cargo/mutants.toml): ~1000 builds that never read
-# debuginfo or hit the incremental cache, so both are off. Catches the same mutants.
-[profile.mutants]
-inherits = "dev"
-debug = false
-incremental = false

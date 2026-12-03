@@ -457,7 +457,7 @@ proptest! {
     }
 }
 
-// ── Mutation-sweep boundaries ───────────────────────────────────────────
+// ── Scale boundaries ───────────────────────────────────────────────────
 
 #[test]
 fn reduce_ratio_scale_bounds() {

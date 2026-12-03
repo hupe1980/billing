@@ -163,10 +163,10 @@ id and Schematron file is hash-locked against the pinned artefacts.
 </article>
 <article>
 
-### Mutation-tested and fuzzed
+### Property-tested and fuzzed
 
-Property tests state the algebraic laws, fuzzers attack the parser, splitter and
-serde, and `cargo-mutants` checks the suite.
+Property tests state the algebraic laws against independent oracles; fuzzers attack
+the parser, splitter and serde.
 
 </article>
 </div>

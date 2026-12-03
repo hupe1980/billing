@@ -819,8 +819,7 @@ fn us030_billed_state_serialises() {
 }
 
 /// From `UpTo(x)` to `x` nothing changed: nothing is rated at all, so a
-/// tariff that could not rate `x` is not consulted (kills the `f == to`
-/// shortcut's mutant).
+/// tariff that could not rate `x` is not consulted (the `f == to` shortcut).
 #[test]
 fn us030_billed_unchanged_target_rates_nothing() {
     let closed = Tariff::Graduated(Tiers::new([Tier::up_to(dec!(100), p(dec!(1)))]).unwrap());
