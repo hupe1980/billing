@@ -104,7 +104,7 @@ assert!(exact::mul(Decimal::new(1, 28), dec!(0.5)).is_err());
 
 | Outcome | When |
 |---|---|
-| `Ok(x)` | `x` is the exact result, at `Decimal`'s own scale (`2.50 × 4 = 10.00`) |
+| `Ok(x)` | `x` is the exact result, and `Decimal`'s own `checked_*` answer, scale included (`2.50 × 4 = 10.00`) |
 | `Err(Overflow)` | outside ±`Decimal::MAX` |
 | `Err(ExcessPrecision { value, decimals })` | in range, but too many digits; `value` is what `Decimal` would have rounded to |
 

@@ -31,6 +31,37 @@ means under semver, and this crate uses it. In exchange:
 Pin exactly (`billing = "=0.19.0"`) if you need to schedule migrations yourself;
 `"0.19"` will pick up `0.19.x` patch fixes only.
 
+## [0.19.1] — 2026-12-03
+
+**Fix release**: `exact` refused some exact products and could return a sum or a
+zero product at a scale other than `Decimal`'s. Reported by en16931.
+
+### ⚠️ Silent changes
+
+- `exact::add`/`sub` return `checked_add`'s scale where they returned fewer decimals
+  (`156250.000000000000000000 + 2596058650764609350604279112.0`: scale 0, now 1), and
+  `exact::mul` with a zero factor returns `checked_mul`'s zero (`0 × 0.00`: `0.00`, now
+  `0`). Values are unchanged; only `scale()` and the printed form differ, here and in
+  metering and tariff results built on them.
+
+### Fixed
+
+- `exact::mul` refused a product whose mantissas multiply past 2^127 and fit once
+  trailing zeros go: `30517578125000.000000000000 × 10995116277760` was
+  `ExcessPrecision`, is `335544320000000000000000000.00`. Metering and tariffs
+  multiply through the same code and could fail with `Overflow` on such values.
+- How: `exact::op` is now `checked_op`, kept when every digit `Decimal` dropped to
+  fit was zero (for a product: the mantissas carry enough factors of 2 and 5). It
+  equals `Decimal`'s answer by construction, and `exact` no longer uses 256-bit
+  arithmetic.
+
+### Tests
+
+- `tests/exact.rs` holds `add`, `sub` and `mul` to an oracle in 256-bit limbs (no
+  `Decimal` arithmetic): an accepted value must be the exact one, a refusal must be
+  owed. Its generators include mantissas `2^a · 5^b`, the class random mantissas
+  miss. Adapted from en16931's `arith_oracle.rs`.
+
 ## [0.19.0] — 2026-12-02
 
 **Additive release**: one net per line of a gross-priced VAT group, and the cited

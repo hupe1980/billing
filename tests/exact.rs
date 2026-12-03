@@ -1,10 +1,12 @@
 //! `exact::{add, sub, mul}`: the mathematical result or a typed refusal, never a
 //! value `Decimal` rounded to fit. Named regressions for the reported cases, and
-//! properties against an `i128` oracle written independently of the crate.
+//! properties against a 256-bit oracle that uses no `Decimal` arithmetic and
+//! nothing from the crate.
 
 use billing::{Decimal, ErrorKind, exact};
 use proptest::prelude::*;
 use rust_decimal::dec;
+use std::cmp::Ordering;
 
 // ── Named regressions ───────────────────────────────────────────────────────
 
@@ -85,22 +87,253 @@ fn a_product_past_i128_with_trailing_zeros_is_exact() {
     assert_eq!(exact::mul(-a, -b).unwrap(), p);
 }
 
-// ── Properties ──────────────────────────────────────────────────────────────
-
-/// The oracle: `m · 10^-s` with trailing zeros stripped only as needed to fit
-/// 28 decimals and 96 bits — plain `i128` arithmetic, none of the crate's.
-fn oracle_fit(mut m: i128, mut s: u32) -> Option<(i128, u32)> {
-    while s > 0 && (s > 28 || m.unsigned_abs() >= 1 << 96) && m % 10 == 0 {
-        m /= 10;
-        s -= 1;
+/// en16931, 2026-12-03: exact products whose stripped 256-bit mantissa lands in
+/// [2^127, 2^128) were refused (0.19.0) although `Decimal` holds them.
+#[test]
+fn a_product_between_2_pow_127_and_2_pow_128_is_exact() {
+    for (a, b, p) in [
+        (
+            dec!(30517578125000.000000000000),
+            dec!(10995116277760),
+            dec!(335544320000000000000000000.00),
+        ),
+        (
+            dec!(472236648286964521369600),
+            dec!(40000.000000000000000000000),
+            dec!(18889465931478580854784000000),
+        ),
+        (
+            dec!(24999999975),
+            dec!(6866455078125000.000000000000),
+            dec!(171661376781463623046875000.00),
+        ),
+    ] {
+        for (x, y, want) in [(a, b, p), (-a, b, -p), (a, -b, -p), (-a, -b, p)] {
+            let got = exact::mul(x, y).unwrap();
+            assert_eq!((got, got.scale()), (want, want.scale()), "{x} × {y}");
+        }
     }
-    (s <= 28 && m.unsigned_abs() < 1 << 96).then_some((m, s))
 }
 
-fn parts(d: Decimal) -> (i128, u32) {
-    (d.mantissa(), d.scale())
+#[test]
+fn the_range_edges_of_a_product() {
+    assert_eq!(
+        exact::mul(Decimal::MIN, Decimal::MIN).unwrap_err().kind(),
+        &ErrorKind::Overflow
+    );
+    assert_eq!(exact::mul(Decimal::MAX, dec!(-1)).unwrap(), Decimal::MIN);
+    let tiny = Decimal::new(1, 28);
+    assert!(matches!(
+        exact::mul(tiny, tiny).unwrap_err().kind(),
+        ErrorKind::ExcessPrecision { .. }
+    ));
+    // A zero factor is exact at any scale; the scale is Decimal's own.
+    let zero = exact::mul(Decimal::new(0, 20), Decimal::new(0, 20)).unwrap();
+    assert_eq!(zero, Decimal::ZERO);
+    assert_eq!(
+        Some(zero),
+        Decimal::new(0, 20).checked_mul(Decimal::new(0, 20))
+    );
 }
 
+// ── The oracle ──────────────────────────────────────────────────────────────
+//
+// The mathematical product or sum of two `Decimal`s in four `u64` limbs (two
+// 96-bit mantissas multiply below 2^192; one aligned to scale 28 stays below
+// 2^190), fitted the way a `Decimal` must hold it: trailing zeros go only while
+// the scale is past 28 or the mantissa is 2^96 or more. Adapted from en16931's
+// `arith_oracle.rs`.
+
+/// A magnitude below 2^256, least significant limb first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wide([u64; 4]);
+
+#[allow(clippy::cast_possible_truncation)] // splitting into limbs
+impl Wide {
+    const fn from_u128(v: u128) -> Self {
+        Self([v as u64, (v >> 64) as u64, 0, 0])
+    }
+
+    fn product(a: u128, b: u128) -> Self {
+        let (a, b) = (Self::from_u128(a).0, Self::from_u128(b).0);
+        let mut r = [0u64; 4];
+        for i in 0..2 {
+            let mut carry = 0u128;
+            for j in 0..2 {
+                let t = u128::from(r[i + j]) + u128::from(a[i]) * u128::from(b[j]) + carry;
+                r[i + j] = t as u64;
+                carry = t >> 64;
+            }
+            r[i + 2] = carry as u64;
+        }
+        Self(r)
+    }
+
+    fn times10(self) -> Self {
+        let mut r = [0u64; 4];
+        let mut carry = 0u128;
+        for (out, limb) in r.iter_mut().zip(self.0) {
+            let t = u128::from(limb) * 10 + carry;
+            *out = t as u64;
+            carry = t >> 64;
+        }
+        assert_eq!(carry, 0);
+        Self(r)
+    }
+
+    fn plus(self, o: Self) -> Self {
+        let (mut r, mut carry) = ([0u64; 4], false);
+        for (i, out) in r.iter_mut().enumerate() {
+            let (s, c1) = self.0[i].overflowing_add(o.0[i]);
+            let (s, c2) = s.overflowing_add(u64::from(carry));
+            (*out, carry) = (s, c1 || c2);
+        }
+        assert!(!carry);
+        Self(r)
+    }
+
+    /// `self − o` for `self ≥ o`.
+    fn minus(self, o: Self) -> Self {
+        let (mut r, mut borrow) = ([0u64; 4], false);
+        for (i, out) in r.iter_mut().enumerate() {
+            let (d, b1) = self.0[i].overflowing_sub(o.0[i]);
+            let (d, b2) = d.overflowing_sub(u64::from(borrow));
+            (*out, borrow) = (d, b1 || b2);
+        }
+        assert!(!borrow);
+        Self(r)
+    }
+
+    fn div10(self) -> (Self, u64) {
+        let (mut q, mut rem) = ([0u64; 4], 0u128);
+        for i in (0..4).rev() {
+            let cur = (rem << 64) | u128::from(self.0[i]);
+            q[i] = (cur / 10) as u64;
+            rem = cur % 10;
+        }
+        (Self(q), rem as u64)
+    }
+}
+
+impl Ord for Wide {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.0.iter().rev().cmp(o.0.iter().rev())
+    }
+}
+
+impl PartialOrd for Wide {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+/// `±magnitude · 10^-scale`, exactly.
+struct Exact {
+    negative: bool,
+    magnitude: Wide,
+    scale: u32,
+}
+
+fn magnitude(d: Decimal) -> Wide {
+    Wide::from_u128(d.mantissa().unsigned_abs())
+}
+
+impl Exact {
+    fn product(a: Decimal, b: Decimal) -> Self {
+        Self {
+            negative: (a.mantissa() < 0) != (b.mantissa() < 0),
+            magnitude: Wide::product(a.mantissa().unsigned_abs(), b.mantissa().unsigned_abs()),
+            scale: a.scale() + b.scale(),
+        }
+    }
+
+    fn sum(a: Decimal, b: Decimal) -> Self {
+        let scale = a.scale().max(b.scale());
+        let up = |d: Decimal| (d.scale()..scale).fold(magnitude(d), |w, _| w.times10());
+        let (na, ma, nb, mb) = (a.mantissa() < 0, up(a), b.mantissa() < 0, up(b));
+        let (negative, magnitude) = if na == nb {
+            (na, ma.plus(mb))
+        } else if ma >= mb {
+            (na, ma.minus(mb))
+        } else {
+            (nb, mb.minus(ma))
+        };
+        Self {
+            negative,
+            magnitude,
+            scale,
+        }
+    }
+}
+
+/// What a `Decimal` can say about an exact value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expected {
+    Value(Decimal),
+    /// `|x| ≥ MAX + 1`.
+    Range,
+    /// `|x| ≤ MAX`, but more digits than a `Decimal` carries.
+    Places,
+    /// `MAX < |x| < MAX + 1`: `Decimal` rounds to `MAX`, so either refusal.
+    RangeOrPlaces,
+}
+
+/// 2^96, one past the largest mantissa.
+const LIMIT: Wide = Wide([0, 1 << 32, 0, 0]);
+
+fn expect(e: &Exact) -> Expected {
+    let (mut m, mut s) = (e.magnitude, e.scale);
+    while s > 0 && (s > 28 || m >= LIMIT) {
+        let (q, r) = m.div10();
+        if r != 0 {
+            break;
+        }
+        (m, s) = (q, s - 1);
+    }
+    if s <= 28 && m < LIMIT {
+        let v = i128::from(m.0[0]) | (i128::from(m.0[1]) << 64);
+        return Expected::Value(Decimal::from_i128_with_scale(
+            if e.negative { -v } else { v },
+            s,
+        ));
+    }
+    let (mut whole, mut fraction) = (e.magnitude, false);
+    for _ in 0..e.scale {
+        let (q, r) = whole.div10();
+        fraction |= r != 0;
+        whole = q;
+    }
+    match whole.cmp(&LIMIT.minus(Wide::from_u128(1))) {
+        Ordering::Less => Expected::Places,
+        Ordering::Equal if !fraction => Expected::Places,
+        Ordering::Equal => Expected::RangeOrPlaces,
+        Ordering::Greater => Expected::Range,
+    }
+}
+
+/// `got` is the oracle's value (and `Decimal`'s, scale included), or a refusal
+/// the oracle says is owed, carrying what `Decimal` itself would answer.
+fn agrees(got: &billing::Result<Decimal>, want: Expected, rounded: Option<Decimal>) -> bool {
+    match (got, want) {
+        (Ok(d), Expected::Value(v)) => {
+            *d == v && rounded.is_some_and(|r| r == *d && r.scale() == d.scale())
+        }
+        (Err(e), Expected::Range | Expected::Places | Expected::RangeOrPlaces) => match e.kind() {
+            ErrorKind::Overflow => want != Expected::Places && rounded.is_none(),
+            ErrorKind::ExcessPrecision { value, decimals } => {
+                want != Expected::Range
+                    && rounded == Some(*value)
+                    && u32::from(*decimals) == value.scale()
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Everyday, full 96-bit, `2^a · 5^b` mantissas (whose products carry the
+/// trailing zeros that bring a product past 2^127 back into range), and the
+/// fixed points.
 fn any_decimal() -> impl Strategy<Value = Decimal> {
     prop_oneof![
         (any::<i64>(), 0u32..=28).prop_map(|(m, s)| Decimal::new(m, s)),
@@ -112,84 +345,92 @@ fn any_decimal() -> impl Strategy<Value = Decimal> {
             0u32..=28
         )
             .prop_map(|(lo, mid, hi, neg, s)| Decimal::from_parts(lo, mid, hi, neg, s)),
-        Just(Decimal::MAX),
-        Just(Decimal::MIN),
-        Just(Decimal::ZERO),
-        Just(Decimal::new(1, 28)),
+        (0u32..=41, 0u32..=95, 0u32..=28, any::<bool>()).prop_map(|(p5, p2, s, neg)| {
+            let five = 5u128.pow(p5);
+            let room = 96 - (128 - five.leading_zeros());
+            let m = i128::try_from(five << (p2 % (room + 1))).unwrap();
+            Decimal::from_i128_with_scale(if neg { -m } else { m }, s)
+        }),
+        prop::sample::select(vec![
+            Decimal::ZERO,
+            Decimal::new(0, 2),
+            Decimal::new(0, 28),
+            Decimal::ONE,
+            Decimal::new(1, 28),
+            Decimal::new(-1, 28),
+            Decimal::MAX,
+            Decimal::MIN,
+        ]),
     ]
 }
 
+fn config() -> ProptestConfig {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000);
+    ProptestConfig::with_cases(cases)
+}
+
+// ── Properties ──────────────────────────────────────────────────────────────
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(5_000))]
+    #![proptest_config(config())]
 
-    /// SR-002: sums of mantissas below 2^40 at scales 0..=28 against the
-    /// oracle, which aligns them in `i128` (cases it cannot align are skipped;
-    /// the named regressions cover the edges).
+    /// SR-001: a product is the exact value or an owed refusal.
     #[test]
-    fn sum_matches_oracle(ma in -(1i64 << 40)..(1i64 << 40), sa in 0u32..=28,
-                          mb in -(1i64 << 40)..(1i64 << 40), sb in 0u32..=28) {
-        let (a, b) = (Decimal::new(ma, sa), Decimal::new(mb, sb));
-        let s = sa.max(sb);
-        let up = |m: i64, sm: u32| i128::from(m).checked_mul(10i128.pow(s - sm));
-        let Some(want) = up(ma, sa).zip(up(mb, sb)).and_then(|(x, y)| x.checked_add(y)) else {
-            return Ok(());
-        };
-        match (oracle_fit(want, s), exact::add(a, b)) {
-            (Some(w), Ok(got)) => {
-                prop_assert_eq!(parts(got), w);
-                if let Some(d) = a.checked_add(b) {
-                    prop_assert_eq!(parts(d), w, "Decimal is exact here, so equal with scale");
-                }
-            }
-            (None, Err(_)) => {}
-            (w, got) => prop_assert!(false, "{a} + {b}: oracle {w:?}, exact {got:?}"),
-        }
+    fn mul_matches_the_oracle(a in any_decimal(), b in any_decimal()) {
+        let (got, want) = (exact::mul(a, b), expect(&Exact::product(a, b)));
+        prop_assert!(agrees(&got, want, a.checked_mul(b)), "{a} × {b}: {got:?}, oracle {want:?}");
     }
 
-    /// SR-002: products of mantissas below 2^63 (the oracle's product fits
-    /// `i128`) at scales 0..=28.
+    /// SR-002: likewise a sum and a difference.
     #[test]
-    fn product_matches_oracle(ma in any::<i64>(), sa in 0u32..=28, mb in any::<i64>(), sb in 0u32..=28) {
-        let (a, b) = (Decimal::new(ma, sa), Decimal::new(mb, sb));
-        let want = oracle_fit(i128::from(ma) * i128::from(mb), sa + sb);
-        match (want, exact::mul(a, b)) {
-            (Some(w), Ok(got)) => {
-                prop_assert_eq!(parts(got), w);
-                if let Some(d) = a.checked_mul(b) {
-                    prop_assert_eq!(d, got, "Decimal is exact here");
-                }
-            }
-            (None, Err(e)) => {
-                // The refusal names what Decimal would have said.
-                match (a.checked_mul(b), e.kind()) {
-                    (None, ErrorKind::Overflow) => {}
-                    (Some(r), ErrorKind::ExcessPrecision { value, .. }) => prop_assert_eq!(&r, value),
-                    (r, k) => prop_assert!(false, "{a} × {b}: Decimal {r:?}, refusal {k:?}"),
-                }
-            }
-            (w, got) => prop_assert!(false, "{a} × {b}: oracle {w:?}, exact {got:?}"),
-        }
+    fn add_and_sub_match_the_oracle(a in any_decimal(), b in any_decimal()) {
+        let (got, want) = (exact::add(a, b), expect(&Exact::sum(a, b)));
+        prop_assert!(agrees(&got, want, a.checked_add(b)), "{a} + {b}: {got:?}, oracle {want:?}");
+        let (got, want) = (exact::sub(a, b), expect(&Exact::sum(a, -b)));
+        prop_assert!(agrees(&got, want, a.checked_sub(b)), "{a} − {b}: {got:?}, oracle {want:?}");
     }
 
-    /// SR-004: no operation panics; an accepted result is consistent with
-    /// `Decimal` (equal whenever `Decimal` agrees in value); sub is add of the
-    /// negation; x − x is zero.
+    /// SR-003: sub is add of the negation; x − x is zero.
     #[test]
-    fn exact_ops_never_panic(a in any_decimal(), b in any_decimal()) {
-        for (got, dec) in [
-            (exact::add(a, b), a.checked_add(b)),
-            (exact::sub(a, b), a.checked_sub(b)),
-            (exact::mul(a, b), a.checked_mul(b)),
-        ] {
-            match got {
-                Ok(x) => prop_assert_eq!(Some(x), dec),
-                Err(e) => {
-                    let refused = matches!(e.kind(), ErrorKind::Overflow | ErrorKind::ExcessPrecision { .. });
-                    prop_assert!(refused, "{:?}", e.kind());
-                }
-            }
-        }
+    fn sub_is_add_of_the_negation(a in any_decimal(), b in any_decimal()) {
         prop_assert_eq!(exact::sub(a, b).ok(), exact::add(a, -b).ok());
         prop_assert_eq!(exact::sub(a, a).unwrap(), Decimal::ZERO);
     }
+}
+
+/// The oracle on values checked by hand.
+#[test]
+fn the_oracle_fits_and_classifies() {
+    let max = Wide::from_u128((1 << 96) - 1);
+    let at = |magnitude: Wide, scale: u32| Exact {
+        negative: false,
+        magnitude,
+        scale,
+    };
+    assert_eq!(expect(&at(max, 0)), Expected::Value(Decimal::MAX));
+    assert_eq!(
+        expect(&at(max.times10().plus(Wide::from_u128(5)), 1)),
+        Expected::RangeOrPlaces
+    );
+    assert_eq!(
+        expect(&at(max.plus(Wide::from_u128(1)), 0)),
+        Expected::Range
+    );
+    assert_eq!(expect(&at(Wide::from_u128(1), 29)), Expected::Places);
+    let eleven = (0..28).fold(Wide::from_u128(11), |w, _| w.times10());
+    assert_eq!(expect(&at(eleven, 28)), Expected::Value(dec!(11)));
+    assert_eq!(
+        expect(&Exact::product(
+            dec!(30517578125000.000000000000),
+            dec!(10995116277760)
+        )),
+        Expected::Value(dec!(335544320000000000000000000))
+    );
+    assert_eq!(
+        expect(&Exact::sum(Decimal::new(-0, 3), Decimal::ZERO)),
+        Expected::Value(Decimal::ZERO)
+    );
 }
