@@ -131,6 +131,18 @@ fn a_result_has_decimals_own_scale() {
     assert_eq!((zero, zero.scale()), (Decimal::ZERO, 0));
 }
 
+/// `Decimal` drops two digits to fit this sum; they are `.5 + .50 = 1.00`, so the
+/// sum is exact although neither operand's last digit is zero.
+#[test]
+fn dropped_digits_of_two_scales_can_cancel() {
+    let a = dec!(7900000000000000000000000000.5);
+    let b = dec!(40000000000000000000000000.50);
+    let sum = exact::add(a, b).unwrap();
+    assert_eq!((sum, sum.scale()), (dec!(7940000000000000000000000001), 0));
+    // One unit at the last place more, and it is not.
+    assert!(exact::add(a, b + Decimal::new(1, 2)).is_err());
+}
+
 #[test]
 fn the_range_edges_of_a_product() {
     assert_eq!(
