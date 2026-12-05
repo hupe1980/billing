@@ -79,7 +79,7 @@ assert_eq!(doc.payable(), Amount::parse("424.59")?);   // BT-115
 `Amount<P>` is an `i64` count of `10⁻ᴾ`, with four sign-symmetric rounding modes and
 typed `Percent`s. Totals come out at the document's scale (`97.47`, or cents).
 Overflow never wraps; `exact::` arithmetic on your own decimals refuses rather than
-rounds.
+rounds, and `Rounding::ratio` divides with one named rounding.
 
 [Money and rounding →](docs/amounts/)
 

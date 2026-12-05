@@ -62,10 +62,7 @@ fn check_basis(
         }
         .into());
     }
-    let expected = base
-        .checked_mul(pct)
-        .and_then(|p| p.checked_div(Decimal::ONE_HUNDRED))
-        .ok_or(ErrorKind::Overflow)?;
+    let expected = crate::Rounding::HalfEven.ratio(&[base, pct], &[Decimal::ONE_HUNDRED])?;
     let diff = amount
         .to_decimal()
         .checked_sub(expected)
@@ -600,9 +597,10 @@ impl Line {
                     return Err(ErrorKind::InvalidBaseQuantity.into());
                 }
                 let (q, d) = self.exact.unwrap_or((self.quantity.value(), Decimal::ONE));
-                d.checked_mul(self.price.base_quantity())
-                    .and_then(|den| q.checked_mul(self.price.price().value())?.checked_div(den))
-                    .ok_or_else(overflow)?
+                crate::Rounding::HalfEven.ratio(
+                    &[q, self.price.price().value()],
+                    &[d, self.price.base_quantity()],
+                )?
             }
         };
         for a in &self.adjustments {
@@ -984,11 +982,9 @@ impl crate::tariff::FeeTotal {
             Decimal::ZERO
         } else {
             // |fee| ≤ Decimal::MAX and charged ≥ 1: the quotient always fits.
-            self.fee
-                .abs()
-                .checked_div(charged)
+            crate::Rounding::HalfEven
+                .ratio(&[self.fee.abs()], &[charged])
                 .unwrap_or_default()
-                .normalize()
         };
         let q = if self.fee < Decimal::ZERO {
             neg(charged)

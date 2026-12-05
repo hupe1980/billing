@@ -108,7 +108,8 @@ assert!(exact::mul(Decimal::new(1, 28), dec!(0.5)).is_err());
 | `Err(Overflow)` | outside ±`Decimal::MAX` |
 | `Err(ExcessPrecision { value, decimals })` | in range, but too many digits; `value` is what `Decimal` would have rounded to |
 
-There is no `exact::div`: to divide, round once with `reduce_ratio` (above).
+There is no `exact::div`: a quotient is rarely exact. Divide with
+[`Rounding::ratio`](#ratio), or with `reduce_ratio` (above) when the quotient is the amount.
 
 ## Overflow is visible, never silent
 
@@ -119,6 +120,7 @@ There is no `exact::div`: to divide, round once with `reduce_ratio` (above).
 | `parse`, `from_decimal`, `from_decimal_rounded`, `round_to`, `round_to_increment`, `rescale`, `exact`, `split` | `Err`, never a panic |
 | `AmountScale::reduce`, `reduce_ratio`, `round`, `decimal`, `minor_units` | `Err`, never a panic |
 | `exact::add`, `exact::sub`, `exact::mul` | `Err`, never a panic, never a rounded value |
+| `Rounding::ratio` | `Err(Overflow)` only when the result does not fit |
 
 Use the `checked_*` family for anything fed by untrusted input.
 
@@ -143,6 +145,26 @@ There is no floor or ceiling: with a sign-symmetric mode a credit rounds exactly
 the mirrored debit, which is what makes [`Document::negated`](../corrections/) exact.
 `Rounding::round(x, dp)` applies a mode to a bare `Decimal` with the engine's own
 arithmetic.
+
+### `Rounding::ratio`: a quotient as a `Decimal` {#ratio}
+
+`mode.ratio(&num, &den)` is `Π num / Π den`, rounded **once** by the mode to a
+`Decimal`. It returns the exact quotient when a `Decimal` holds it. Otherwise it
+returns the representable neighbour the mode picks, at full precision. Factors cancel
+before they are multiplied, so only the result can overflow:
+
+```rust
+use billing::{Decimal, Rounding};
+use rust_decimal::dec;
+
+// 16 of 31 days of a monthly fee, kept at full precision for later sums.
+assert_eq!(Rounding::HalfEven.ratio(&[dec!(-31.00), dec!(16)], &[dec!(31)])?, dec!(-16));
+assert_eq!(Rounding::HalfEven.ratio(&[dec!(1)], &[dec!(31)])?, dec!(0.0322580645161290322580645161));
+assert_eq!(Rounding::HalfEven.ratio(&[Decimal::MAX, dec!(31)], &[dec!(31)])?, Decimal::MAX);
+```
+
+Rounding that result to cents later is a second rounding. When the quotient *is* the
+amount, `reduce_ratio` rounds it once.
 
 ## `AmountScale`
 

@@ -1,6 +1,6 @@
-//! A 256-bit unsigned integer, just wide enough to reduce an exact product of
-//! two `Decimal` mantissas (≤ 96 bits each) times a power of ten without a
-//! false overflow. Private: it exists for [`ratio_units`](crate::decimal::ratio_units).
+//! A 256-bit unsigned integer: the products of cancelled `Decimal` mantissas
+//! and the long division that reduces them. Private: it exists for
+//! [`Fraction`](crate::decimal::Fraction).
 
 use core::cmp::Ordering;
 
@@ -65,6 +65,24 @@ impl U256 {
         Some(self)
     }
 
+    /// `10^n`, `None` past 256 bits (`n > 77`).
+    pub(crate) fn pow10(n: u32) -> Option<Self> {
+        Self::from_u128(1).checked_mul_pow10(n)
+    }
+
+    /// `self + rhs`, `None` past 256 bits.
+    pub(crate) fn checked_add(self, rhs: Self) -> Option<Self> {
+        let mut out = [0u64; 4];
+        let mut carry = false;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let (s, c1) = self.0[i].overflowing_add(rhs.0[i]);
+            let (s, c2) = s.overflowing_add(u64::from(carry));
+            *slot = s;
+            carry = c1 || c2;
+        }
+        (!carry).then_some(Self(out))
+    }
+
     fn sub(self, rhs: Self) -> Self {
         let mut out = [0u64; 4];
         let mut borrow = false;
@@ -92,13 +110,21 @@ impl U256 {
     }
 
     /// `(self / d, self % d)`; `d > 0`.
+    #[inline]
     pub(crate) fn div_rem(self, d: Self) -> (Self, Self) {
         debug_assert!(!d.is_zero());
-        if let (Some(n), Some(d)) = (self.to_u128(), d.to_u128()) {
-            return (Self::from_u128(n / d), Self::from_u128(n % d));
+        match (self.to_u128(), d.to_u128()) {
+            (Some(n), Some(d)) => (Self::from_u128(n / d), Self::from_u128(n % d)),
+            _ => self.div_rem_long(d),
         }
+    }
+
+    /// Shift-and-subtract over the dividend's significant bits.
+    #[cold]
+    #[inline(never)]
+    fn div_rem_long(self, d: Self) -> (Self, Self) {
         let (mut q, mut r) = (Self::ZERO, Self::ZERO);
-        for i in (0..256).rev() {
+        for i in (0..self.bits()).rev() {
             r = r.shl1_with(self.bit(i));
             q = q.shl1_with(false);
             if r >= d {
@@ -107,6 +133,35 @@ impl U256 {
             }
         }
         (q, r)
+    }
+
+    /// The number of significant bits.
+    pub(crate) fn bits(self) -> usize {
+        (0..4)
+            .rev()
+            .find(|&i| self.0[i] != 0)
+            .map_or(0, |i| 64 * i + 64 - self.0[i].leading_zeros() as usize)
+    }
+
+    /// `(⌊10·self / d⌋, 10·self mod d)` for `self < d`, without forming
+    /// `10·self`: ten modular additions, so any `d` below 2^256 works.
+    pub(crate) fn next_digit(self, d: Self) -> (u8, Self) {
+        let (mut digit, mut acc) = (0u8, Self::ZERO);
+        for _ in 0..10 {
+            let gap = acc.rest_of(d); // d − acc > 0
+            if self >= gap {
+                acc = gap.rest_of(self); // acc + self − d
+                digit += 1;
+            } else {
+                acc = acc.add_below(self);
+            }
+        }
+        (digit, acc)
+    }
+
+    /// `self + rhs` where the sum is known to fit.
+    fn add_below(self, rhs: Self) -> Self {
+        self.checked_add(rhs).unwrap_or(self)
     }
 
     /// `d − self` for `self ≤ d`.

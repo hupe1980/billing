@@ -1295,12 +1295,11 @@ impl Document {
                     return false;
                 }
                 let p = l.price();
-                let expected = l
-                    .quantity()
-                    .value()
-                    .checked_mul(p.price().value())
-                    .and_then(|x| x.checked_div(p.base_quantity()));
-                let Some(mut expected) = expected else {
+                let expected = crate::Rounding::HalfEven.ratio(
+                    &[l.quantity().value(), p.price().value()],
+                    &[p.base_quantity()],
+                );
+                let Ok(mut expected) = expected else {
                     return true;
                 };
                 // An expectation past Decimal's range cannot be shown to hold

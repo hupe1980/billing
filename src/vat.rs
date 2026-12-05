@@ -728,28 +728,12 @@ pub(crate) fn reduce_exact(num: &[Decimal], den: &[Decimal], scale: AmountScale)
     units_to_amount(units_exact(num, den, scale)?, scale)
 }
 
-/// [`reduce_exact`] as a count of `10^-decimals` units.
+/// [`reduce_exact`] as a count of `10^-decimals` units: the factors are
+/// cancelled and divided in 256 bits ([`crate::decimal::Fraction`]), so a wide
+/// intermediate product never refuses a small reduced value.
 pub(crate) fn units_exact(num: &[Decimal], den: &[Decimal], scale: AmountScale) -> Result<i128> {
-    use crate::wide::U256;
-    let overflow = || Error::from(ErrorKind::Overflow);
-    // Mantissas multiply in 256 bits: a 28-digit quantity times a 12-digit
-    // price is ~2^133 although the reduced value is small.
-    let product = |ds: &[Decimal]| -> Result<(crate::decimal::Wide, u32)> {
-        let (mut neg, mut m, mut s) = (false, U256::from_u128(1), 0u32);
-        for d in ds {
-            let d = d.normalize();
-            neg ^= d.is_sign_negative() && !d.is_zero();
-            m = m
-                .checked_mul(d.mantissa().unsigned_abs())
-                .ok_or_else(overflow)?;
-            s = s.checked_add(d.scale()).ok_or_else(overflow)?;
-        }
-        Ok(((neg, m), s))
-    };
-    let n = product(num)?;
-    let q = product(den)?;
     let decimals = scale.check()?;
-    crate::decimal::ratio_units_wide(n, q, u32::from(decimals), scale.rounding)
+    crate::decimal::Fraction::of(num, den)?.units(u32::from(decimals), scale.rounding)
 }
 
 /// `round((n / 10^ns) / (q / 10^qs))` in units of `10^-decimals`, exactly:

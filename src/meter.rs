@@ -495,7 +495,7 @@ impl Usage {
                 denominator: d,
             };
         }
-        if let Some(q) = n.checked_div(d) {
+        if let Ok(q) = Rounding::HalfEven.ratio(&[n], &[d]) {
             if exact_mul(q, d) == Some(n) {
                 return Self {
                     numerator: q.normalize(),
@@ -520,7 +520,7 @@ impl Usage {
         if d <= Decimal::ZERO {
             return Err(ErrorKind::DivisionByZero.into());
         }
-        n.checked_div(d).ok_or(ErrorKind::Overflow)?;
+        Rounding::HalfEven.ratio(&[n], &[d])?;
         Ok(Self::ratio(n, d))
     }
 
@@ -537,16 +537,16 @@ impl Usage {
     }
 
     /// The decimal reading: exact when the denominator is 1, otherwise the
-    /// quotient to `Decimal`'s 28 significant digits — for display (BT-129),
-    /// never for arithmetic.
+    /// quotient rounded once, half to even, to the nearest `Decimal` — for
+    /// display (BT-129), never for arithmetic.
     #[must_use]
     pub fn to_decimal(&self) -> Decimal {
         if self.denominator == Decimal::ONE {
             return self.numerator;
         }
         // Construction guarantees the quotient fits.
-        self.numerator
-            .checked_div(self.denominator)
+        Rounding::HalfEven
+            .ratio(&[self.numerator], &[self.denominator])
             .unwrap_or(self.numerator)
     }
 
