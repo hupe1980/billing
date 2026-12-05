@@ -19,8 +19,8 @@ serialises decimals as strings, and deserialising a `Document` re-runs `build()`
 
 It builds for `wasm32-unknown-unknown`: with `opt-level = "z"`, fat LTO and
 `panic = "abort"`, parsing, adding and printing amounts costs about 30 KB, splitting a
-gross price by VAT about 16 KB. Only `split_gross`, `Vat::tax` and `reduce_ratio` link
-the 256-bit arithmetic.
+gross price by VAT about 20 KB. Amount arithmetic links no 256-bit code; division does
+(`reduce_ratio`, `Rounding::ratio`, `split_gross`, a document's reductions).
 
 ## A first invoice
 

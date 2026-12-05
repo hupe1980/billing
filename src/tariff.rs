@@ -421,9 +421,10 @@ impl Piece {
     /// # Errors
     /// [`ErrorKind::Overflow`] if it does not fit `Decimal`.
     pub fn exact_net(&self) -> Result<Decimal> {
-        let usage = exact_mul(self.quantity.numerator(), self.unit_price.value())
-            .and_then(|p| p.checked_div(self.quantity.denominator()))
-            .ok_or(ErrorKind::Overflow)?;
+        let usage = crate::Rounding::HalfEven.ratio(
+            &[self.quantity.numerator(), self.unit_price.value()],
+            &[self.quantity.denominator()],
+        )?;
         Ok(usage
             .checked_add(self.flat.unwrap_or_default())
             .ok_or(ErrorKind::Overflow)?)
@@ -668,7 +669,7 @@ pub fn rate_series(intervals: impl IntoIterator<Item = (Decimal, Price)>) -> Res
         }
         Decimal::ZERO
     } else {
-        net.checked_div(quantity).ok_or(ErrorKind::Overflow)?
+        crate::Rounding::HalfEven.ratio(&[net], &[quantity])?
     };
     Ok(SeriesTotal {
         quantity,

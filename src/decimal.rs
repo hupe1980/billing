@@ -110,42 +110,375 @@ pub(crate) fn ratio_units(
     decimals: u32,
     rounding: Rounding,
 ) -> Result<i128> {
-    let wide = |m: i128| (m < 0, U256::from_u128(m.unsigned_abs()));
-    ratio_units_wide((wide(n), ns), (wide(q), qs), decimals, rounding)
-}
-
-/// A signed 256-bit magnitude: (negative, |m|).
-pub(crate) type Wide = (bool, U256);
-
-/// [`ratio_units`] on 256-bit magnitudes: the exact quotient is computed with a
-/// 256-bit intermediate, so [`ErrorKind::Overflow`] means the scaled numerator
-/// or denominator passes 256 bits, or the rounded result passes `i128`.
-pub(crate) fn ratio_units_wide(
-    ((n_neg, mut n), ns): (Wide, u32),
-    ((q_neg, mut q), qs): (Wide, u32),
-    decimals: u32,
-    rounding: Rounding,
-) -> Result<i128> {
-    let overflow = || Error::from(ErrorKind::Overflow);
-    if q.is_zero() {
+    if q == 0 {
         return Err(ErrorKind::DivisionByZero.into());
     }
-    if n.is_zero() {
-        return Ok(0);
+    Fraction {
+        negative: (n < 0) != (q < 0),
+        n: U256::from_u128(n.unsigned_abs()),
+        d: U256::from_u128(q.unsigned_abs()),
+        e: i64::from(qs) - i64::from(ns),
+        beyond: 0,
     }
-    let e = i64::from(qs) + i64::from(decimals) - i64::from(ns);
-    let k = u32::try_from(e.unsigned_abs()).map_err(|_| overflow())?;
-    if e >= 0 {
-        n = n.checked_mul_pow10(k).ok_or_else(overflow)?;
-    } else {
-        q = q.checked_mul_pow10(k).ok_or_else(overflow)?;
+    .units(decimals, rounding)
+}
+
+/// `±n/d · 10^e` with `d > 0`: an exact ratio of `Decimal` factors.
+pub(crate) struct Fraction {
+    negative: bool,
+    n: U256,
+    d: U256,
+    e: i64,
+    /// Nonzero when denominator factors past 256 bits were left out of `d`:
+    /// then the true denominator is at least `2^beyond`.
+    beyond: u64,
+}
+
+/// `⌊n·10^k / d⌋` and where the dropped rest lies against one half.
+struct Scaled {
+    q: U256,
+    /// The rest against `½`, as `r` against `d − r`.
+    half: core::cmp::Ordering,
+    /// The rest is zero.
+    exact: bool,
+}
+
+const fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
     }
-    let (quot, rem) = n.div_rem(q);
-    let up = rounding.rounds_up(quot.is_odd(), rem.is_zero(), rem.cmp(&rem.rest_of(q)));
-    let mag = quot.to_u128().ok_or_else(overflow)?;
-    let mag = mag.checked_add(u128::from(up)).ok_or_else(overflow)?;
-    let mag = i128::try_from(mag).map_err(|_| overflow())?;
-    Ok(if n_neg == q_neg { mag } else { -mag })
+    a
+}
+
+impl Fraction {
+    /// `Π num / Π den` (an empty product is 1). When a plain product would
+    /// pass 256 bits, the factors go in again alternately (den, num, den, …),
+    /// each divided by its common factor with the other side's product first,
+    /// so `MAX × MAX × MAX / (MAX × MAX)` never forms `MAX³`. A denominator
+    /// factor that still does not fit is left out of `d` and only bounds the
+    /// value from above (`beyond`). Linear in the number of factors; no
+    /// allocation.
+    ///
+    /// [`ErrorKind::DivisionByZero`] for a zero in `den`;
+    /// [`ErrorKind::Overflow`] if the cancelled numerator passes 256 bits.
+    pub(crate) fn of(num: &[Decimal], den: &[Decimal]) -> Result<Self> {
+        // Plain products first; cancellation only when one passes 256 bits.
+        let product = |ds: &[Decimal]| {
+            let (mut neg, mut m, mut s) = (false, U256::from_u128(1), 0i64);
+            for d in ds {
+                let d = d.normalize();
+                neg ^= d.is_sign_negative() && !d.is_zero();
+                m = m.checked_mul(d.mantissa().unsigned_abs())?;
+                s += i64::from(d.scale());
+            }
+            Some((neg, m, s))
+        };
+        if let (Some((nn, n, ns)), Some((dn, d, ds))) = (product(num), product(den)) {
+            if d.is_zero() {
+                return Err(ErrorKind::DivisionByZero.into());
+            }
+            let zero = n.is_zero();
+            return Ok(Self {
+                negative: nn != dn && !zero,
+                n,
+                d: if zero { U256::from_u128(1) } else { d },
+                e: if zero { 0 } else { ds - ns },
+                beyond: 0,
+            });
+        }
+        Self::build(num, den)
+    }
+
+    fn build(num: &[Decimal], den: &[Decimal]) -> Result<Self> {
+        if den.iter().any(Decimal::is_zero) {
+            return Err(ErrorKind::DivisionByZero.into());
+        }
+        let one = U256::from_u128(1);
+        let mut f = Self {
+            negative: false,
+            n: one,
+            d: one,
+            e: 0,
+            beyond: 0,
+        };
+        // Σ(bits − 1) of the denominator factors left out: their product is
+        // at least 2^skipped.
+        let mut skipped: Option<u64> = None;
+        let (mut nums, mut dens) = (num.iter(), den.iter());
+        loop {
+            let (d, n) = (dens.next(), nums.next());
+            if d.is_none() && n.is_none() {
+                break;
+            }
+            for (x, in_den) in [(d, true), (n, false)] {
+                let Some(x) = x else { continue };
+                let x = x.normalize();
+                f.negative ^= x.is_sign_negative() && !x.is_zero();
+                let s = i64::from(x.scale());
+                f.e = if in_den {
+                    f.e.saturating_add(s)
+                } else {
+                    f.e.saturating_sub(s)
+                };
+                if let Some(rest) = f.insert(x.mantissa().unsigned_abs(), in_den) {
+                    if !in_den {
+                        return Err(ErrorKind::Overflow.into());
+                    }
+                    let bits = u64::from(127 - rest.leading_zeros());
+                    skipped = Some(skipped.unwrap_or(0).saturating_add(bits));
+                }
+            }
+        }
+        if f.n.is_zero() {
+            return Ok(Self {
+                negative: false,
+                n: U256::ZERO,
+                d: one,
+                e: 0,
+                beyond: 0,
+            });
+        }
+        if let Some(bits) = skipped {
+            // d ≥ 2^(bits(d) − 1), so the true denominator is at least this.
+            f.beyond = (f.d.bits() as u64).saturating_sub(1).saturating_add(bits);
+        }
+        Ok(f)
+    }
+
+    /// Multiply `m` into one side after cancelling it against the other; the
+    /// cancelled factor if it does not fit.
+    fn insert(&mut self, m: u128, in_den: bool) -> Option<u128> {
+        if self.n.is_zero() {
+            return None;
+        }
+        if m == 0 {
+            self.n = U256::ZERO;
+            return None;
+        }
+        let (mine, other) = if in_den {
+            (&mut self.d, &mut self.n)
+        } else {
+            (&mut self.n, &mut self.d)
+        };
+        // `other mod m < m` fits u128.
+        let g = gcd(
+            other.div_rem(U256::from_u128(m)).1.to_u128().unwrap_or(0),
+            m,
+        );
+        let m = m / g;
+        if g > 1 {
+            *other = other.div_rem(U256::from_u128(g)).0;
+        }
+        match mine.checked_mul(m) {
+            Some(p) => {
+                *mine = p;
+                None
+            }
+            None => Some(m),
+        }
+    }
+
+    /// `⌊n·10^k / d⌋`, and digit by digit where `n·10^k` would pass 256
+    /// bits. [`ErrorKind::Overflow`] once the quotient passes `limit`.
+    #[inline]
+    fn scaled(&self, k: i64, limit: U256) -> Result<Scaled> {
+        let overflow = || Error::from(ErrorKind::Overflow);
+        let below = |q: U256| if q > limit { Err(overflow()) } else { Ok(q) };
+        if self.beyond > 0 {
+            return self.scaled_long(k, limit);
+        }
+        let j = u32::try_from(k.unsigned_abs()).unwrap_or(u32::MAX);
+        // The common case: 10^k moves to one side, one division.
+        let (sn, sd) = if k >= 0 {
+            (self.n.checked_mul_pow10(j), Some(self.d))
+        } else {
+            (Some(self.n), self.d.checked_mul_pow10(j))
+        };
+        if let (Some(sn), Some(sd)) = (sn, sd) {
+            let (q, r) = sn.div_rem(sd);
+            return Ok(Scaled {
+                q: below(q)?,
+                half: r.cmp(&r.rest_of(sd)),
+                exact: r.is_zero(),
+            });
+        }
+        self.scaled_long(k, limit)
+    }
+
+    /// [`Self::scaled`] where `10^k` does not fit beside the quotient, or the
+    /// denominator was left incomplete.
+    #[cold]
+    #[inline(never)]
+    fn scaled_long(&self, k: i64, limit: U256) -> Result<Scaled> {
+        let overflow = || Error::from(ErrorKind::Overflow);
+        let below = |q: U256| if q > limit { Err(overflow()) } else { Ok(q) };
+        let j = u32::try_from(k.unsigned_abs()).unwrap_or(u32::MAX);
+        if self.beyond > 0 {
+            // n·10^k < 2^(beyond − 1) ≤ d/2 puts the value below ½; log2 10 < 3.322.
+            let k_bits = u64::try_from(k.max(0))
+                .unwrap_or(u64::MAX)
+                .saturating_mul(3322)
+                .div_ceil(1000);
+            let n_bits = self.n.bits() as u64;
+            return if n_bits.saturating_add(k_bits) < self.beyond {
+                Ok(Scaled {
+                    q: U256::ZERO,
+                    half: core::cmp::Ordering::Less,
+                    exact: false,
+                })
+            } else {
+                Err(overflow())
+            };
+        }
+        let (mut q, mut r) = self.n.div_rem(self.d);
+        if k < 0 {
+            // d·10^j passes 256 bits: ⌊⌊n/d⌋ / 10^j⌋ = ⌊n / (d·10^j)⌋, and past
+            // 10^77 every quotient is 0.
+            let (q2, r2, half) = match U256::pow10(j) {
+                Some(p) => {
+                    let (q2, r2) = q.div_rem(p);
+                    (q2, r2, r2.cmp(&r2.rest_of(p)))
+                }
+                None => (U256::ZERO, q, core::cmp::Ordering::Less),
+            };
+            let half = match half {
+                core::cmp::Ordering::Equal if !r.is_zero() => core::cmp::Ordering::Greater,
+                h => h,
+            };
+            return Ok(Scaled {
+                q: below(q2)?,
+                half,
+                exact: r2.is_zero() && r.is_zero(),
+            });
+        }
+        // n·10^k passes 256 bits: one digit at a time. The quotient passes
+        // `limit` within ~270 digits (n ≥ 1, d < 2^256), so this is bounded.
+        q = below(q)?;
+        for _ in 0..j {
+            let (digit, rest) = r.next_digit(self.d);
+            q = q
+                .checked_mul(10)
+                .and_then(|q| q.checked_add(U256::from_u128(u128::from(digit))))
+                .ok_or_else(overflow)?;
+            q = below(q)?;
+            r = rest;
+        }
+        Ok(Scaled {
+            q,
+            half: r.cmp(&r.rest_of(self.d)),
+            exact: r.is_zero(),
+        })
+    }
+
+    /// The value in units of `10^-decimals`, rounded once by `rounding`.
+    /// [`ErrorKind::Overflow`] past `i128`.
+    pub(crate) fn units(&self, decimals: u32, rounding: Rounding) -> Result<i128> {
+        if self.n.is_zero() {
+            return Ok(0);
+        }
+        let k = self.e.saturating_add(i64::from(decimals));
+        let s = self.scaled(k, U256::from_u128(i128::MAX.unsigned_abs()))?;
+        let up = rounding.rounds_up(s.q.is_odd(), s.exact, s.half);
+        let mag = s.q.to_u128().ok_or(ErrorKind::Overflow)? + u128::from(up);
+        let mag = i128::try_from(mag).map_err(|_| ErrorKind::Overflow)?;
+        Ok(if self.negative { -mag } else { mag })
+    }
+
+    /// The `Decimal` `rounding` selects for this value, normalised: the
+    /// value itself when representable; otherwise its neighbour below or above
+    /// in the set `{ m·10^-s : m < 2^96, s ≤ 28 }`, where just above
+    /// `(2^96 − 1)·10^-s` the neighbour below is on the finer grid.
+    /// [`ErrorKind::Overflow`] when the magnitude reaches `MAX + 1` or the
+    /// mode rounds it past `MAX`.
+    pub(crate) fn to_decimal(&self, rounding: Rounding) -> Result<Decimal> {
+        use core::cmp::Ordering::{Equal, Greater, Less};
+        const M: u128 = (1 << 96) - 1;
+        if self.n.is_zero() {
+            return Ok(Decimal::ZERO);
+        }
+        let overflow = || Error::from(ErrorKind::Overflow);
+        // X = ⌊|v|·10^28⌋ < (M + 1)·10^28.
+        let top = U256::from_u128(M + 1)
+            .checked_mul_pow10(28)
+            .ok_or_else(overflow)?;
+        let s = self.scaled(self.e.saturating_add(28), top)?;
+        let x = s.q;
+        if x >= top {
+            return Err(overflow());
+        }
+        // The finest grid 10^j (scale 28 − j) whose significand ⌊X/10^j⌋ fits.
+        let mut j = 0u32;
+        let mut bound = U256::from_u128(M + 1);
+        while x >= bound {
+            j += 1;
+            bound = bound.checked_mul(10).ok_or_else(overflow)?;
+        }
+        let p = U256::pow10(j).ok_or_else(overflow)?;
+        let (m, rest) = x.div_rem(p);
+        let m = m.to_u128().ok_or_else(overflow)?;
+        let scale = 28 - j;
+        // Neighbours as (units of 10^-28, (significand, scale)).
+        let mut lo = (m, scale);
+        let mut band = false;
+        if j > 0 {
+            let alt = U256::from_u128(M)
+                .checked_mul_pow10(j - 1)
+                .ok_or_else(overflow)?;
+            if alt
+                > U256::from_u128(m)
+                    .checked_mul_pow10(j)
+                    .ok_or_else(overflow)?
+            {
+                lo = (M, scale + 1);
+                band = true;
+            }
+        }
+        let exact = s.exact && rest.is_zero() && !band;
+        // Above MAX the neighbour is MAX + 1: picking it is an overflow.
+        let hi = if m < M {
+            (m + 1, scale)
+        } else if scale > 0 {
+            (m / 10 + 1, scale - 1)
+        } else {
+            (M + 1, 0)
+        };
+        let at = |(sig, sc): (u128, u32)| {
+            U256::from_u128(sig)
+                .checked_mul_pow10(28 - sc)
+                .ok_or_else(overflow)
+        };
+        let pick = if exact {
+            lo
+        } else {
+            // 2(X + f) against lo + hi, f ∈ [0, 1) the dropped rest.
+            let sum = at(lo)?.checked_add(at(hi)?).ok_or_else(overflow)?;
+            let twice = x.checked_add(x).ok_or_else(overflow)?;
+            let vs_mid = if twice > sum {
+                Greater
+            } else if twice == sum {
+                if s.exact { Equal } else { Greater }
+            } else if twice.checked_add(U256::from_u128(1)) == Some(sum) {
+                // 2f against 1.
+                if s.exact { Less } else { s.half }
+            } else {
+                Less
+            };
+            let odd = band || lo.0 % 2 == 1;
+            if rounding.rounds_up(odd, false, vs_mid) {
+                hi
+            } else {
+                lo
+            }
+        };
+        let (sig, sc) = pick;
+        if sig > M {
+            return Err(overflow());
+        }
+        let sig = i128::try_from(sig).map_err(|_| overflow())?;
+        let d = Decimal::try_from_i128_with_scale(if self.negative { -sig } else { sig }, sc)
+            .map_err(|_| overflow())?;
+        Ok(d.normalize())
+    }
 }
 
 /// `num / den` rounded once to `decimals` (`0..=28`) by `rounding`, exactly

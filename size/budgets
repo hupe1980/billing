@@ -4,6 +4,10 @@
 # larger than toolchain noise fails CI. Raising a budget is a reviewed change:
 # say what grew and why in the commit.
 #
-# consumer  bytes      measured   (0.17.0)  (0.16.0)
-minimal     30850    # 30388      31151     —
-vat         16200    # 15880      16042     16350
+# vat grew in 0.20.0 (15855 → 20395): every reduction divides without forming
+# n·10^k past 256 bits (digit-by-digit fallback, a bound for denominators past
+# 256 bits), so `reduce_ratio` refuses only results that do not fit.
+#
+# consumer  bytes      measured   (0.19.1)  (0.17.0)  (0.16.0)
+minimal     30850    # 30388      30388     31151     —
+vat         20800    # 20395      15855     16042     16350

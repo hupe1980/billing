@@ -32,8 +32,9 @@
 //! `2.50 × 4 = 10.00`), kept only when every digit `Decimal` dropped to fit was
 //! zero.
 //!
-//! There is no division: an exact quotient is the exception. To divide and round
-//! once, use [`AmountScale::reduce_ratio`](crate::AmountScale::reduce_ratio).
+//! There is no division: an exact quotient is the exception. To divide, round once
+//! with [`Rounding::ratio`](crate::Rounding::ratio) (a `Decimal`) or
+//! [`AmountScale::reduce_ratio`](crate::AmountScale::reduce_ratio) (an amount).
 
 use crate::{Decimal, Error, ErrorKind, Result};
 

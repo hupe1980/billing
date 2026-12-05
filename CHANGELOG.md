@@ -28,8 +28,51 @@ means under semver, and this crate uses it. In exchange:
 6. `cargo-semver-checks` runs in CI, so an unintended API break fails the build
    rather than shipping.
 
-Pin exactly (`billing = "=0.19.0"`) if you need to schedule migrations yourself;
-`"0.19"` will pick up `0.19.x` patch fixes only.
+Pin exactly (`billing = "=0.20.0"`) if you need to schedule migrations yourself;
+`"0.20"` will pick up `0.20.x` patch fixes only.
+
+## [0.20.0] — 2026-12-05
+
+`Rounding::ratio`: a quotient of your own decimals, rounded once to a `Decimal`.
+Requested by mako (calendar proration). No API is removed or renamed, so there is no
+migration table.
+
+### Added
+
+- `Rounding::ratio(self, num, den) -> Result<Decimal>`: `Π num / Π den`, exactly when
+  a `Decimal` holds it, otherwise the representable neighbour the mode picks
+  (`HalfEven` gives `1/31 = 0.0322580645161290322580645161`). Factors cancel before
+  they multiply, so `Decimal::MAX × 31 / 31` is `Decimal::MAX`. Refuses a zero
+  denominator, a result past `Decimal::MAX`, and factors that still need more than 256
+  bits after cancelling. A quotient that terminates past 28 decimals, or that is
+  smaller than `10⁻²⁸`, is rounded like any other.
+
+### Fixed
+
+- `AmountScale::reduce_ratio` (and every reduction built on it) no longer refuses a
+  small value whose intermediate product passes 256 bits:
+  `reduce_ratio(&[MAX, MAX, MAX], &[MAX, MAX, MAX])` was `Overflow` and is `1.00`.
+
+### ⚠️ Silent changes
+
+These quotients used `Decimal`'s `checked_mul` and `checked_div`, which round twice in
+an undocumented mode and overflow on the product. They now use
+`Rounding::HalfEven.ratio`. A last digit can change, and inputs that overflowed now
+return a value:
+
+- `Line::exact_net`, `Piece::exact_net`, `Usage::to_decimal`;
+- the per-unit price of `Billed::into_line`, `SeriesTotal`'s average price;
+- `Document::price_inconsistent`, and the ±0.02 check of an adjustment's basis;
+- `Usage` construction refuses only a quotient that does not fit.
+
+Document totals are unchanged: they were already reduced once from the exact value.
+
+### Size
+
+- The `vat` WebAssembly reference consumer grows from 15 855 to 20 395 bytes (budget
+  16 200 → 20 800). The growth is the overflow-free division above, which every
+  reduction uses. `minimal` is unchanged and still links no 256-bit code. Building a
+  1000-line document takes about 4 % longer.
 
 ## [0.19.1] — 2026-12-03
 

@@ -69,6 +69,43 @@ impl Rounding {
         Decimal::try_from_i128_with_scale(self.div(x.mantissa(), f), dp).unwrap_or(x)
     }
 
+    /// `Π num / Π den` as a `Decimal`, **rounded once** by this mode: exactly the
+    /// quotient when a `Decimal` holds it, otherwise its representable
+    /// neighbour toward or away from zero, or the nearer one under the half
+    /// modes. An empty list is 1. The result is normalised (no trailing zeros);
+    /// zero has no sign.
+    ///
+    /// Factors cancel before they are multiplied and the quotient is found by
+    /// long division, so `Decimal::MAX × 31 / 31` is `Decimal::MAX`: only the
+    /// result can overflow.
+    ///
+    /// ```
+    /// use billing::{Amount, AmountScale, Decimal, Rounding};
+    /// use rust_decimal::dec;
+    ///
+    /// // 16 of 31 days of a −31.00 monthly fee.
+    /// assert_eq!(Rounding::HalfEven.ratio(&[dec!(-31.00), dec!(16)], &[dec!(31)])?, dec!(-16));
+    /// assert_eq!(Rounding::HalfEven.ratio(&[dec!(1)], &[dec!(31)])?, dec!(0.0322580645161290322580645161));
+    /// assert_eq!(Rounding::AwayFromZero.ratio(&[dec!(1)], &[dec!(31)])?, dec!(0.0322580645161290322580645162));
+    /// assert_eq!(Rounding::TowardZero.ratio(&[Decimal::MAX, dec!(31)], &[dec!(31)])?, Decimal::MAX);
+    ///
+    /// // Rounding this result to cents again rounds twice. When the ratio is
+    /// // the amount itself, reduce it once at the document's scale instead:
+    /// let s = AmountScale::EN16931;
+    /// let fee: Amount = s.reduce_ratio(&[dec!(-31.00), dec!(16)], &[dec!(31)])?;
+    /// assert_eq!(s.decimal(fee)?, dec!(-16.00));
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::DivisionByZero`] for a zero in `den`;
+    /// [`ErrorKind::Overflow`] when the quotient reaches `Decimal::MAX + 1`,
+    /// when this mode rounds it past `Decimal::MAX`, or when the cancelled
+    /// factors still need more than 256 bits.
+    pub fn ratio(self, num: &[Decimal], den: &[Decimal]) -> Result<Decimal> {
+        decimal::Fraction::of(num, den)?.to_decimal(self)
+    }
+
     /// Whether `q + r/d` (`0 ≤ r < d`, magnitudes) rounds up to `q + 1`, given
     /// `q`'s parity and `r` compared with `d − r`. The one decision table every
     /// reduction uses, at 128 and 256 bits.
