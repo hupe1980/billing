@@ -5,4 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-candidate = { package = "billing", path = "../../.." }
+candidate = { package = "billing", path = "../../../.." }
+
+[lib]
+path = "../../adapter.rs"

@@ -172,6 +172,10 @@ def main():
         == (HERE / "peppol.expected").read_text().splitlines(),
         "Peppol assertion drift",
     )
+    # Keep the second package named billing outside release tool discovery.
+    adapter = HERE / "target/adapter"
+    adapter.mkdir(parents=True, exist_ok=True)
+    (adapter / "Cargo.toml").write_bytes((HERE / "adapter.toml").read_bytes())
     execute(
         ["cargo", "test", "--locked"],
         cwd=HERE,

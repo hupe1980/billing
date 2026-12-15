@@ -13,10 +13,10 @@ reports, Rust control findings, KoSIT log, Peppol results and `results.json`.
 No invoice data leaves the machine.
 
 The published `en16931` 0.13 adapter requires `billing` 0.20. The test-only
-[adapter package](adapter/src/lib.rs) re-exports this checkout so both
+[adapter package](adapter.rs) re-exports this checkout so both
 sides use the same Rust types and calculations. This checks adapter source
 compatibility. An application using crates.io alone needs matching crate versions.
-Inspect the graph with `cargo tree -i billing@0.21.0 --locked --manifest-path tools/validator/Cargo.toml`.
+After `just validator` prepares the test manifest under `target/`, inspect the graph with `cargo tree -i billing@0.21.0 --locked --manifest-path tools/validator/Cargo.toml`.
 
 ## What passes
 

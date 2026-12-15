@@ -14,4 +14,4 @@ en16931-formats = { version = "=0.13.0", features = ["ubl", "cii"] }
 rust_decimal = { version = "1.43", features = ["macros"] }
 
 [patch.crates-io]
-billing = { path = "adapter" }
+billing = { path = "target/adapter" }
