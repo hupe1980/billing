@@ -1,12 +1,34 @@
 +++
 title = "Pricing"
-description = "Tariffs as data — per-unit, graduated, volume and package — plus interval series rated exactly, a tariff per key, transaction fees, progressive billing and nearest-rank percentiles."
+description = "Calculate usage charges with graduated tiers, volume discounts and package prices. Choose a checked net, a display preview or the booked invoice amount."
 weight = 30
 +++
 
-Pricing turns a measured quantity into lines. Results are exact `Decimal`s; the
-document reduces each leaf once, so nothing below takes a rounding parameter except
-`increment_lines`.
+Pricing turns measured usage into lines. A document settles each leaf once,
+using the original quantity fraction. For cumulative invoices use
+`increment_lines` with the document scale.
+
+**Choosing a net amount.** Both lines and pieces support three distinct uses.
+
+| Goal | API | What happens at one third of a unit priced at 1 |
+|---|---|---|
+| Check every step | `exact_net()?` | Returns `ExcessPrecision` |
+| Display an estimate | `preview_net()?` | Returns a rounded decimal |
+| Bill at two places | Build the document and read `line_net(i)` | Settles to 0.33 under EN 16931 rounding |
+
+The checked path uses the original fraction. One third at 0.015 gives
+exactly 0.005. A stated line net replaces the price part before adjustments.
+Charges and allowances apply in order. A piece adds its flat fee last.
+
+```rust
+use billing::{Decimal, ErrorKind, Line, Price, Quantity, UnitPrice};
+use rust_decimal::dec;
+
+let line = Line::new("meter", Quantity::new(Decimal::new(1, 28), "C62"),
+    UnitPrice::new(Price::new(dec!(0.50))));
+assert_eq!(line.preview_net()?, Decimal::ZERO);
+assert!(matches!(line.exact_net().unwrap_err().kind(), ErrorKind::ExcessPrecision { .. }));
+```
 
 ## `Tariff`
 
@@ -35,17 +57,17 @@ let tiers = Tiers::new([Tier::up_to(dec!(100), p(dec!(0.30))), Tier::above(p(dec
 // Graduated: 100 × 0.30 + 50 × 0.25.
 let pieces = Tariff::Graduated(tiers.clone()).rate(dec!(150))?;
 assert_eq!((pieces[0].quantity.to_decimal(), pieces[1].quantity.to_decimal()), (dec!(100), dec!(50)));
-assert_eq!(pieces[0].exact_net()? + pieces[1].exact_net()?, dec!(42.50));
+assert_eq!(pieces[0].exact_net()?.checked_add(pieces[1].exact_net()?)?.value(), dec!(42.50));
 
 // Volume: every unit at the reached tier's price — and not monotone.
-let at = |q| Tariff::Volume(tiers.clone()).rate(q).and_then(|v| v[0].exact_net());
+let at = |q| Tariff::Volume(tiers.clone()).rate(q).and_then(|v| v[0].exact_net().map(billing::Decimal::from));
 assert_eq!(at(dec!(100))?, dec!(30.00));
 assert_eq!(at(dec!(101))?, dec!(25.25)); // the "volume cliff"
 
 // Package: 25 units in packages of 10, every started package billed.
 let pkg = Tariff::Package { size: dec!(10), price: p(dec!(2)), rounding: billing::PackageRounding::Up };
 let piece = &pkg.rate(dec!(25))?[0];
-assert_eq!((piece.quantity.to_decimal(), piece.measured, piece.exact_net()?), (dec!(3), Some(dec!(25)), dec!(6)));
+assert_eq!((piece.quantity.to_decimal(), piece.measured, piece.exact_net()?.value()), (dec!(3), Some(dec!(25)), dec!(6)));
 ```
 
 ### Semantics every tariff shares
@@ -125,7 +147,7 @@ assert!(doc.price_inconsistent().is_empty()); // PEPPOL-EN16931-R120 holds
 ```
 
 The line's price (BT-146) is the average `|net ÷ quantity|` to 28 digits; never round
-it ([why](../e-invoicing/#bt-146-is-not-capped-and-rounding-it-is-fatal)). When the
+it ([why](../e-invoicing/#unit-price)). When the
 average is negative, the price stays ≥ 0 (`BR-27`) and the direction moves into the
 quantity:
 
@@ -226,7 +248,7 @@ use rust_decimal::dec;
 
 let rates = Tiers::new([Tier::up_to(dec!(10000), Price::new(dec!(0.029))), Tier::above(Price::new(dec!(0.019)))])?;
 let pieces = Tariff::Graduated(rates).rate(dec!(15000))?;
-let fee: Decimal = pieces.iter().map(|x| x.exact_net()).sum::<Result<_, _>>()?;
+let fee: Decimal = pieces.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)?;
 assert_eq!(fee, dec!(385.00)); // 10 000 × 0.029 + 5 000 × 0.019
 ```
 
@@ -239,7 +261,7 @@ serialises). A target below what was billed is `ErrorKind::InvalidRange`.
 
 `rate_increment(billed, to)` returns exact pieces and the next state. From `Nothing`
 it is the full rating of `to`, base fee included; from `UpTo(from)` it is the
-difference. The increments always sum exactly to rating the final value:
+difference. Pairing visits each occupied tier once per rating, including when a volume change skips thousands of tiers. The increments always sum exactly to rating the final value:
 
 ```rust
 use billing::{Billed, Decimal, PackageRounding, Price, Tariff, Tier, Tiers, Usage};
@@ -248,7 +270,7 @@ use rust_decimal::dec;
 let p = |x| Price::new(x);
 let tiers = Tiers::new([Tier::up_to(dec!(1000), p(dec!(0.30))), Tier::above(p(dec!(0.25)))])?;
 let net = |t: &Tariff, billed, to| -> Result<Decimal, billing::Error> {
-    t.rate_increment(billed, to)?.0.iter().map(|x| x.exact_net()).sum()
+    t.rate_increment(billed, to)?.0.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)
 };
 let up_to = |x| Billed::UpTo(Usage::from(x));
 
@@ -279,7 +301,7 @@ let t = Tariff::Graduated(Tiers::new([
 let (mut billed, mut months) = (Billed::Nothing, Vec::new());
 for to in [dec!(0), dec!(0), dec!(50)] {
     let (pieces, next) = t.rate_increment(billed, to)?;
-    months.push(pieces.iter().map(|x| x.exact_net()).sum::<Result<Decimal, _>>()?);
+    months.push(pieces.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)?);
     billed = next;
 }
 assert_eq!(months, [dec!(10.00), dec!(0.00), dec!(15.00)]); // 25.00 = rating 50 at once

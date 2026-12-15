@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 
 use rust_decimal::Decimal;
 
-use crate::line::SLACK;
 use crate::vat::units_exact;
 use crate::{
     Adjust, AdjustmentKind, Amount, AmountScale, CashRounding, Credit, CreditApplication,
@@ -1280,11 +1279,9 @@ impl Document {
     /// PEPPOL-EN16931-R120: `|BT-131 − (BT-129 × BT-146 / BT-149 + Σ charges −
     /// Σ allowances)| > 0.02`.
     ///
-    /// Lines without a stated net are not inspected. Their BT-131 is the price
-    /// part reduced once plus the reduced adjustments, so it is off by less than
-    /// one unit of the scale (at most half a unit under the half modes). That
-    /// holds R120's 0.02 at scale 2 and finer only: at scale 0 or 1 an
-    /// engine-derived line can miss R120 and is **not** reported here.
+    /// The comparison uses the displayed quantity and exact rational
+    /// arithmetic. An external XPath evaluator can round the price division
+    /// differently at the boundary. Derived lines are outside this diagnostic.
     #[must_use]
     pub fn price_inconsistent(&self) -> Vec<usize> {
         self.lines
@@ -1295,28 +1292,23 @@ impl Document {
                     return false;
                 }
                 let p = l.price();
-                let expected = crate::Rounding::HalfEven.ratio(
+                // Retrace the booked additions to recover the stated price part.
+                let mut observed = self.nets[*i];
+                for (a, r) in l.adjustments().iter().zip(&self.line_adjustments[*i]).rev() {
+                    let Ok(next) = (match a.kind() {
+                        crate::AdjustmentKind::Charge => observed.checked_sub(*r),
+                        crate::AdjustmentKind::Allowance => observed.checked_add(*r),
+                    }) else {
+                        return true;
+                    };
+                    observed = next;
+                }
+                crate::decimal::Fraction::of(
                     &[l.quantity().value(), p.price().value()],
                     &[p.base_quantity()],
-                );
-                let Ok(mut expected) = expected else {
-                    return true;
-                };
-                // An expectation past Decimal's range cannot be shown to hold
-                // R120, so the line is reported (never a panic).
-                for (a, r) in l.adjustments().iter().zip(&self.line_adjustments[*i]) {
-                    let r = r.to_decimal();
-                    let next = match a.kind() {
-                        crate::AdjustmentKind::Charge => expected.checked_add(r),
-                        crate::AdjustmentKind::Allowance => expected.checked_sub(r),
-                    };
-                    let Some(next) = next else { return true };
-                    expected = next;
-                }
-                self.nets[*i]
-                    .to_decimal()
-                    .checked_sub(expected)
-                    .is_none_or(|d| d.abs() > SLACK)
+                )
+                .and_then(|f| f.within_slack(observed))
+                    != Ok(true)
             })
             .map(|(i, _)| i)
             .collect()

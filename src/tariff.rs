@@ -318,7 +318,7 @@ pub enum PackageRounding {
 ///
 /// // Volume: every unit at the reached tier's price.
 /// let pieces = Tariff::Volume(tiers).rate(dec!(150))?;
-/// assert_eq!(pieces[0].exact_net()?, dec!(37.50));
+/// assert_eq!(pieces[0].exact_net()?.value(), dec!(37.50));
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///
@@ -339,7 +339,7 @@ pub enum PackageRounding {
 ///     Tier::above(Price::new(dec!(0.019))),
 /// ])?;
 /// let pieces = Tariff::Graduated(rates).rate(dec!(15000))?; // the month's volume
-/// let fee: Decimal = pieces.iter().map(|x| x.exact_net()).sum::<Result<_, _>>()?;
+/// let fee: Decimal = pieces.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)?;
 /// assert_eq!(fee, dec!(385.00)); // 10 000 × 2.9 % + 5 000 × 1.9 %
 /// # Ok::<(), billing::Error>(())
 /// ```
@@ -413,14 +413,33 @@ pub struct Piece {
 }
 
 impl Piece {
-    /// `quantity × unit_price + flat`: exact when the quantity's denominator
-    /// is 1 or divides `numerator × unit_price` exactly, otherwise the quotient to
-    /// `Decimal`'s 28 digits (the document reduces the exact fraction, see
-    /// [`Piece::into_lines`]).
+    /// Exact pre-settlement net. The flat fee follows the usage price.
+    /// Use [`Self::preview_net`] for a rounded display value.
+    ///
+    /// # Errors
+    /// [`ErrorKind::ExcessPrecision`] if a step loses digits and
+    /// [`ErrorKind::Overflow`] outside the decimal range.
+    pub fn exact_net(&self) -> Result<crate::ExactDecimal> {
+        let price = crate::decimal::Fraction::exact_price(
+            self.quantity.numerator(),
+            self.unit_price.value(),
+            self.quantity.denominator(),
+            Decimal::ONE,
+        )?;
+        match self.flat {
+            Some(f) => price.checked_add(f.into()),
+            None => Ok(price),
+        }
+    }
+
+    /// Decimal preview of `quantity × unit_price + flat`. The priced
+    /// fraction and the addition can round to fit a [`Decimal`]. To settle
+    /// from the original fraction use [`Piece::into_lines`] and build a
+    /// [`crate::Document`].
     ///
     /// # Errors
     /// [`ErrorKind::Overflow`] if it does not fit `Decimal`.
-    pub fn exact_net(&self) -> Result<Decimal> {
+    pub fn preview_net(&self) -> Result<Decimal> {
         let usage = crate::Rounding::HalfEven.ratio(
             &[self.quantity.numerator(), self.unit_price.value()],
             &[self.quantity.denominator()],
@@ -713,7 +732,7 @@ impl SeriesTotal {
 ///     ("NT", Tariff::PerUnit(p(dec!(0.20)))),
 /// ]);
 /// let rated = rate_by_key(&tariffs, [("HT", dec!(80)), ("NT", dec!(50)), ("HT", dec!(40))])?;
-/// let total = |k: usize| rated[k].1.iter().map(|x| x.exact_net()).sum::<Result<Decimal, _>>();
+/// let total = |k: usize| rated[k].1.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from);
 /// assert_eq!((rated[0].0, total(0)?), ("HT", dec!(35.00))); // 100 × 0.30 + 20 × 0.25
 /// assert_eq!((rated[1].0, total(1)?), ("NT", dec!(10.00)));
 ///
@@ -985,22 +1004,21 @@ pub struct FeeTotal {
     pub fee: Decimal,
 }
 
-/// The tiers of two ratings side by side: `(before, after)` for every tier
-/// index up to the highest either rates into, ascending (`None` where a rating
-/// has no piece in that tier; a pair of `None`s yields no piece or line). A
-/// rating has at most one piece per tier.
+/// Ratings have unique ascending tiers. Consume one or both heads on
+/// every step, skipping unoccupied tiers without an index-sized buffer.
 fn by_tier<'a>(
     before: &'a [Piece],
     after: &'a [Piece],
-) -> Vec<(Option<&'a Piece>, Option<&'a Piece>)> {
-    let tiers = before
-        .iter()
-        .chain(after)
-        .map(|p| p.tier)
-        .max()
-        .map_or(0, |m| m + 1);
-    let at = |ps: &'a [Piece], k: usize| ps.iter().find(|p| p.tier == k);
-    (0..tiers).map(|k| (at(before, k), at(after, k))).collect()
+) -> impl Iterator<Item = (Option<&'a Piece>, Option<&'a Piece>)> {
+    let mut left = before.iter().peekable();
+    let mut right = after.iter().peekable();
+    core::iter::from_fn(move || match (left.peek(), right.peek()) {
+        (None, None) => None,
+        (Some(b), Some(a)) if b.tier == a.tier => Some((left.next(), right.next())),
+        (Some(b), Some(a)) if b.tier > a.tier => Some((None, right.next())),
+        (Some(_), _) => Some((left.next(), None)),
+        (None, Some(_)) => Some((None, right.next())),
+    })
 }
 
 /// What progressive billing has billed so far: the state
@@ -1025,7 +1043,7 @@ fn by_tier<'a>(
 /// let mut months = Vec::new();
 /// for to in [dec!(0), dec!(0), dec!(50)] {
 ///     let (pieces, next) = t.rate_increment(billed, to)?;
-///     months.push(pieces.iter().map(|x| x.exact_net()).sum::<Result<Decimal, _>>()?);
+///     months.push(pieces.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)?);
 ///     billed = next;
 /// }
 /// assert_eq!(months, [dec!(10), dec!(0), dec!(15)]); // Σ 25 = rating 50 at once
@@ -1103,7 +1121,7 @@ impl Tariff {
     /// let p = |x| Price::new(x);
     /// let tiers = Tiers::new([Tier::up_to(dec!(1000), p(dec!(0.30))), Tier::above(p(dec!(0.25)))])?;
     /// let net = |t: &Tariff, billed, to| -> Result<Decimal, billing::Error> {
-    ///     t.rate_increment(billed, to)?.0.iter().map(|x| x.exact_net()).sum()
+    ///     t.rate_increment(billed, to)?.0.iter().try_fold(billing::ExactDecimal::ZERO, |s, p| s.checked_add(p.exact_net()?)).map(Decimal::from)
     /// };
     /// let up_to = |x| Billed::UpTo(Usage::from(x));
     /// let graduated = Tariff::Graduated(tiers.clone());
@@ -1353,6 +1371,28 @@ mod tests {
 
     fn p(x: Decimal) -> Price {
         Price::new(x)
+    }
+
+    #[test]
+    fn merge_consumes_each_occupied_tier_once() {
+        let mut pieces = Tariff::PerUnit(p(dec!(1))).rate(dec!(1)).unwrap();
+        let mut other = pieces.clone();
+        let mut last = pieces[0].clone();
+        last.tier = usize::MAX;
+        pieces.push(last.clone());
+        other[0].tier = 1;
+        other.push(last);
+        let pairs: Vec<_> = by_tier(&pieces, &other)
+            .map(|(b, a)| (b.map(|p| p.tier), a.map(|p| p.tier)))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (Some(0), None),
+                (None, Some(1)),
+                (Some(usize::MAX), Some(usize::MAX))
+            ]
+        );
     }
 
     #[test]

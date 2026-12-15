@@ -1,6 +1,6 @@
 //! A 256-bit unsigned integer: the products of cancelled `Decimal` mantissas
-//! and the long division that reduces them. Private: it exists for
-//! [`Fraction`](crate::decimal::Fraction).
+//! and the long division that reduces them. Also compares products
+//! near the edge of the decimal range for [`crate::exact::mul`].
 
 use core::cmp::Ordering;
 

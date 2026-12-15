@@ -1,6 +1,6 @@
 +++
 title = "billing — EN 16931 invoice arithmetic for Rust"
-description = "EN 16931 invoice arithmetic for Rust: fixed-point money, sign-symmetric rounding, exact largest-remainder splits, tariffs, VAT derived by grouping, and documents whose totals are derived once from their inputs."
+description = "Calculate EN 16931 invoice totals, VAT and usage charges in Rust with fixed-point money, checked decimals and explicit rounding. Supports no_std."
 template = "index.html"
 sort_by = "weight"
 +++
@@ -10,11 +10,11 @@ sort_by = "weight"
 
 <p class="eyebrow">Rust · no_std · zero I/O · no <code>unsafe</code></p>
 
-# Invoice arithmetic a validator will accept
+# EN 16931 invoice arithmetic for Rust
 
-**billing** computes the numbers on an EN 16931 invoice — line nets, allowances and
-charges, the VAT breakdown, the totals chain, payments and cash rounding. You state
-the inputs; every total is **derived once**, at the document's scale.
+**billing** calculates line totals, VAT and the amount due from quantities,
+prices and adjustments. Use it for metered services, tiered tariffs and
+invoices that need to reconcile to the cent.
 
 <p class="cta">
 <a class="btn btn-primary" href="docs/getting-started/">Get started</a>
@@ -31,12 +31,11 @@ the inputs; every total is **derived once**, at the document's scale.
 <div class="split">
 <div>
 
-## The problem it solves
+## When should I round an invoice?
 
-EN 16931 caps every amount at **two decimals** and requires the totals to reconcile
-**exactly** at that precision. Rounding at the serialiser breaks that (`BR-CO-10`,
-`BR-CO-15`). `billing` rounds each leaf once and derives every total from the rounded
-leaves.
+Round each line net before summing it. With half-away rounding to cents,
+three lines of 0.005 each contribute 0.01. The invoice total is **0.03**.
+Rounding the combined 0.015 instead gives 0.02 and breaks `BR-CO-10`.
 
 [How the precision model works →](docs/e-invoicing/)
 
@@ -47,11 +46,11 @@ leaves.
 use billing::{Amount, AmountScale, Currency, Document, Line, Percent, Price, Quantity, UnitPrice, Vat};
 use rust_decimal::dec;
 
-// 1234.567 kWh × 0.28901 EUR/kWh = 356.80221 — five decimals.
+// 1234.567 kWh × 0.28901 EUR/kWh = 356.80220867 EUR before rounding.
 let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
     .default_vat(Vat::standard(Percent::new(dec!(19)))?)
     .line(Line::new(
-        "Arbeit",
+        "Energy",
         Quantity::new(dec!(1234.567), "KWH"),
         UnitPrice::new(Price::new(dec!(0.28901))),
     ))
@@ -69,17 +68,15 @@ assert_eq!(doc.payable(), Amount::parse("424.59")?);   // BT-115
 <section class="band">
 <div class="wrap">
 
-## What is in the box
+## Money, tariffs and VAT
 
 <div class="grid">
 <article>
 
 ### Fixed-point money
 
-`Amount<P>` is an `i64` count of `10⁻ᴾ`, with four sign-symmetric rounding modes and
-typed `Percent`s. Totals come out at the document's scale (`97.47`, or cents).
-Overflow never wraps; `exact::` arithmetic on your own decimals refuses rather than
-rounds, and `Rounding::ratio` divides with one named rounding.
+Use `ExactDecimal` to check intermediate results and `Amount<P>` to store
+fixed units. `Amount::from_ratio` rounds directly to the chosen precision.
 
 [Money and rounding →](docs/amounts/)
 
@@ -88,19 +85,18 @@ rounds, and `Rounding::ratio` divides with one named rounding.
 
 ### Metering and tariffs
 
-Ten aggregations with exact averages; per-unit, graduated, volume and package
-tariffs; spot series, a tariff per key, transaction fees, progressive billing and
-95th percentiles.
+Price fractional usage, volume tiers and packages. Bill increments across
+periods or calculate a 95th percentile from readings.
 
 [Pricing →](docs/pricing/)
 
 </article>
 <article>
 
-### VAT as an attribute
+### VAT breakdown
 
-Every line and adjustment carries a `Vat`; the breakdown (BG-23) is a group-by with
-the tax rounded once per group.
+Group taxable lines and adjustments by VAT treatment. Calculate tax once
+per group and sum it for the invoice.
 
 [VAT →](docs/vat-breakdown/)
 
@@ -142,48 +138,23 @@ rounding, Skonto and late-payment interest.
 
 <section class="wrap">
 
-## Designed to be checkable
+## How do I check an invoice amount?
 
-<div class="grid grid-3">
-<article>
+Use `exact_net()` for a checked calculation, `preview_net()` for display
+and `Document::line_net(i)` for the amount billed. If a calculation fails,
+inspect `Error::kind()` and the optional input location and rule ID.
 
-### Derived, never stored
-
-A `Document` exists only through `build()`; every accessor is infallible and there
-is no `validate()`.
-
-</article>
-<article>
-
-### Rules, cited
-
-Every error says why, where and which EN 16931 or Peppol rule it enforces; each rule
-id and Schematron file is hash-locked against the pinned artefacts.
-
-</article>
-<article>
-
-### Property-tested and fuzzed
-
-Property tests state the algebraic laws against independent oracles; fuzzers attack
-the parser, splitter and serde.
-
-</article>
-</div>
-
-[Design and how correctness is checked →](docs/design/)
+[How the calculations are tested →](docs/design/)
 
 </section>
 
 <section class="band">
 <div class="wrap narrow">
 
-## What it is not
+## Does billing generate invoice XML?
 
-A library of arithmetic — not a billing platform, not an invoice model. Invoice
-numbers, dates, parties, type codes and XML belong to
-[`en16931`](https://crates.io/crates/en16931) and
-[`en16931-formats`](https://crates.io/crates/en16931-formats).
+No. Use [`en16931`](https://crates.io/crates/en16931) for the invoice model
+and [`en16931-formats`](https://crates.io/crates/en16931-formats) for UBL and CII.
 
 [Where this crate stops →](docs/e-invoicing/)
 

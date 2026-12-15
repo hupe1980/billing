@@ -200,7 +200,7 @@ fn exact_line_negates_and_segments() {
         .unwrap()
         .unwrap();
     let line = Line::from_usage("avg", mean, "C62", UnitPrice::new(Price::new(dec!(0.015))));
-    assert_eq!(line.exact_net().unwrap(), dec!(0.005));
+    assert_eq!(line.exact_net().unwrap().value(), dec!(0.005));
     let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
         .line(line.clone())
         .build()
@@ -468,7 +468,7 @@ fn tariff_exact_graduated_bills_the_exact_cent() {
     let pieces = t.rate(third()).unwrap();
     assert_eq!(pieces.len(), 1);
     assert_eq!(pieces[0].quantity, third());
-    assert_eq!(pieces[0].exact_net().unwrap(), dec!(0.005));
+    assert_eq!(pieces[0].exact_net().unwrap().value(), dec!(0.005));
     assert_eq!(billed_pieces(&t, third()), dec!(0.01));
     // 4/3 crosses the bound: 1 at 0.015, then the fraction 1/3 at 0.01.
     let four_thirds = Aggregation::Mean
@@ -691,4 +691,48 @@ fn usage_equality_compares_values() {
     assert_eq!(c, d);
     assert_eq!((c.numerator(), c.denominator()), (dec!(1), dec!(3)));
     assert_ne!(c, Usage::from(dec!(0.3333333333333333333333333333)));
+}
+
+/// SR-001, SR-003. The exact price part is ±15/3000, a half-cent tie.
+#[test]
+fn levy_uses_the_fraction_and_keeps_source_locations() {
+    use billing::per_unit_levy;
+    let price = || UnitPrice::new(Price::new(dec!(0.015)));
+    for sign in [dec!(1), dec!(-1)] {
+        let mean = apply(Aggregation::Mean, samples(&[sign, dec!(0), dec!(0)])).unwrap();
+        let lines = [Line::from_usage("average", mean, "KWH", price())];
+        let levy = per_unit_levy("levy", &lines, |_| true, price(), "KWH").unwrap();
+        assert_eq!(levy.exact_quantity(), Some((sign, dec!(3))));
+        assert_eq!(billed(levy), sign * dec!(0.01));
+        let empty = per_unit_levy("none", &lines, |_| false, price(), "C62").unwrap();
+        assert_eq!(billed(empty), Decimal::ZERO);
+    }
+    let ordinary = Line::from_usage("one", Decimal::ONE.into(), "KWH", price());
+    let fraction = Line::from_usage("third", third(), "KWH", price());
+    let mixed = [ordinary.clone(), fraction, ordinary];
+    let levy = per_unit_levy("mixed", &mixed, |_| true, price(), "KWH").unwrap();
+    assert_eq!(levy.exact_quantity(), Some((dec!(7), dec!(3))));
+    assert_eq!(billed(levy), dec!(0.04));
+    let lines =
+        [Decimal::MAX, dec!(0.1)].map(|q| Line::from_usage("energy", q.into(), "KWH", price()));
+    let err = per_unit_levy("levy", &lines, |_| true, price(), "KWH").unwrap_err();
+    assert_eq!(err.kind(), &ErrorKind::Overflow);
+    assert_eq!(err.location(), Some(&Location::Line(1)));
+    let err = per_unit_levy("levy", &lines, |_| true, price(), "C62").unwrap_err();
+    assert_eq!(err.kind(), &ErrorKind::PriceBaseUnit);
+    assert_eq!(err.location(), Some(&Location::Line(0)));
+}
+
+/// SR-002. Only a weighted mean needs the denominator.
+#[test]
+fn weighted_sum_does_not_accumulate_unused_weights() {
+    let readings =
+        || [Decimal::MAX, Decimal::ONE].map(|w| Sample::new(Decimal::ZERO).with_weight(w));
+    assert_eq!(
+        Aggregation::WeightedSum.apply(readings()).unwrap(),
+        Some(Decimal::ZERO.into())
+    );
+    let err = Aggregation::WeightedMean.apply(readings()).unwrap_err();
+    assert_eq!(err.kind(), &ErrorKind::Overflow);
+    assert_eq!(err.location(), Some(&Location::Sample(1)));
 }

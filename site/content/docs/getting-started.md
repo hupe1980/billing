@@ -1,6 +1,6 @@
 +++
 title = "Getting started"
-description = "Install billing, rate a tiered water tariff, attach VAT, and read every EN 16931 total from a document that derived them once."
+description = "Install billing in Rust and calculate a tiered water bill with 7% VAT. Read line totals, tax and the amount due."
 weight = 10
 +++
 
@@ -10,7 +10,7 @@ weight = 10
 cargo add billing
 
 # `dec!` lives in rust_decimal itself, behind the `macros` feature.
-cargo add --dev rust_decimal --features macros
+cargo add rust_decimal --features macros
 ```
 
 `#![no_std]` with `alloc`, no `unsafe`, no I/O; one runtime dependency, `rust_decimal`

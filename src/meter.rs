@@ -262,7 +262,9 @@ impl Aggregation {
                     let w = weight(&s, i)?;
                     let vw = exact_mul(s.value, w).ok_or_else(|| overflow(i))?;
                     sum = add(sum, vw, i)?;
-                    weights = add(weights, w, i)?;
+                    if matches!(self, Self::WeightedMean) {
+                        weights = add(weights, w, i)?;
+                    }
                 }
                 Self::Percentile(_) => values.push(s.value),
             }

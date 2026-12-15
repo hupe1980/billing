@@ -88,6 +88,10 @@ fn print(name: &str, doc: &Document) {
 }
 
 fn main() -> Result<(), billing::Error> {
+    invoices().map(drop)
+}
+
+pub fn invoices() -> Result<Vec<Document>, billing::Error> {
     let amount = |s: &str| Amount::parse(s);
 
     // A busy customer: well above the minimum.
@@ -123,5 +127,5 @@ fn main() -> Result<(), billing::Error> {
         quiet.tax_exclusive_total(),
         quiet.line_total() - quiet.allowance_total() + quiet.charge_total()
     );
-    Ok(())
+    Ok(vec![busy, quiet])
 }

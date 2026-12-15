@@ -1,6 +1,6 @@
 +++
 title = "Gross prices"
-description = "Consumer prices are quoted gross and EN 16931 is net. split_gross applies the VAT fraction once; split_gross_lines gives each line of a gross bill its net."
+description = "Split a VAT-inclusive price into net and tax. Allocate gross discounts across invoice lines while preserving the total."
 weight = 45
 +++
 

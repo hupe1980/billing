@@ -1,35 +1,63 @@
 # Changelog
 
-All notable changes to this crate are documented here.
+Before 1.0, minor versions can break the API. **⚠️ silent** marks changes
+that can affect results without a compiler error. Use a wildcard when
+matching `#[non_exhaustive]` enums.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
-this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.21.0] — 2026-12-15
 
-## Versioning policy
+### Changed — breaking
 
-**Pre-1.0, a minor bump (`0.x`) may break the API.** That is what the leading zero
-means under semver, and this crate uses it. In exchange:
+`Line::exact_net` and `Piece::exact_net` now return `Result<ExactDecimal>`.
+Each price part, adjustment and flat fee must fit exactly. A standalone
+line reports the first failing adjustment with `Location::Adjustment`.
+Document settlement continues to use the original inputs.
 
-1. **Every breaking change is listed** under a `### Changed — breaking` or
-   `### Removed` heading, naming the old and new spelling. A signature change is
-   never merely implied by a feature entry.
-2. **Semantics changes are called out even when the signature is unchanged.** A
-   method that keeps its type but changes what it returns for the same input is
-   the most dangerous kind of change, because it compiles. These are marked
-   **⚠️ silent** — they will not fail your build.
-3. **Every release carries a migration table** (old → new) for mechanical updates.
-4. **No deprecation shims.** A removed name is gone rather than left as a
-   deprecated alias, so the compiler shows you every affected site in one pass
-   instead of a warning you can accumulate.
-5. `ErrorKind` is `#[non_exhaustive]` (as `BillingError` was before 0.16), and so
-   are `Location`, `Aggregation`, `Tariff`, `TaxCategory`, `VatError` and `TierError`: **new
-   variants may appear in a minor release** and are not treated as breaking.
-   Always include a `_ =>` arm.
-6. `cargo-semver-checks` runs in CI, so an unintended API break fails the build
-   rather than shipping.
+| Previous use | Migration |
+|---|---|
+| `line.exact_net()?` for display | `line.preview_net()?` |
+| `piece.exact_net()?` for display | `piece.preview_net()?` |
+| Pre-settlement Decimal required exactly | `line.exact_net()?.value()` or `piece.exact_net()?.value()` |
+| Summing nets as Decimal | `pieces.iter().try_fold(ExactDecimal::ZERO, \|s, p\| s.checked_add(p.exact_net()?))?` |
 
-Pin exactly (`billing = "=0.20.0"`) if you need to schedule migrations yourself;
-`"0.20"` will pick up `0.20.x` patch fixes only.
+### Added
+
+- `Amount::<P>::from_ratio` rounds directly to fixed units for P from 0 to 18.
+- `just validator` checks UBL and CII output from all four examples against
+  KoSIT and runs the Peppol tolerance assertions separately.
+- `ExactDecimal` carries a full `Decimal` through checked addition, subtraction
+  and multiplication. It supports strict string parsing and optional string
+  serde, lossless conversion from `Amount<P>` and checked conversion back.
+  Fixed storage and settlement rounding are unchanged.
+
+### Changed
+
+- Tests and fuzzing now require `serde_json` 1.0.157 or newer. The optional
+  `serde` minimum moves from 1.0.166 to 1.0.220 so the minimum supported
+  versions resolve together. Update older exact pins when enabling `serde`.
+
+### Fixed
+
+- **⚠️ silent** — Adjustment bases and stated price diagnostics now compare
+  the inclusive 0.02 tolerance before decimal projection. A build may fail
+  with `AdjustmentBasis` and a stated line may now appear in `price_inconsistent`.
+- **⚠️ silent** — Matrix splits carry residuals, allowing large cumulative
+  totals when each row and residual fits. A zero numerator factor now
+  short-circuits oversized products after checking for zero divisors.
+- Incremental rating merges occupied tiers in linear time. The cloud
+  example uses E20 for megabits per second.
+- **⚠️ silent** — `per_unit_levy` keeps fractional usage through settlement.
+  One third of a unit at 0.015 now settles to 0.01 at two places half away
+  from zero. A running sum that would silently lose digits fails at its line.
+- **⚠️ silent** — `WeightedSum` no longer rejects valid readings when only the unused sum
+  of weights overflows. `WeightedMean` still checks its denominator.
+- **⚠️ silent** — Decimal string parsing skips long runs of leading zeros before calling
+  the recursive dependency parser, avoiding a stack overflow in debug builds.
+- **⚠️ silent** — `exact` now reports `Overflow` for fractional overshoots
+  such as `Decimal::MAX + 0.1` that previously returned `ExcessPrecision`.
+  In-range strings with 29 integer digits and an unrepresentable fraction
+  now report `ExcessPrecision`. Decimal parsing reports the scale of the
+  rounded diagnostic. Accepted arithmetic values are unchanged.
 
 ## [0.20.0] — 2026-12-05
 

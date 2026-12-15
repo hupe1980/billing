@@ -1,13 +1,13 @@
 +++
 title = "EN 16931 and scope"
-description = "Why rounding at the serialiser cannot work, how a Document rounds the leaves once, why BT-146 must never be rounded, and what belongs to en16931 instead."
+description = "How to round line nets, preserve unit prices and reconcile VAT and invoice totals for EN 16931, XRechnung and Peppol."
 weight = 120
 +++
 
-## Two requirements that fight
+## Which amounts use two decimal places?
 
-EN 16931 — and with it XRechnung, Peppol BIS and ZUGFeRD / Factur-X — caps **every**
-monetary amount at two decimals: each line net (BT-131, `BR-DEC-23`), the line sum
+EN 16931 limits the following amounts to two decimal places, including
+each line net (BT-131, `BR-DEC-23`), the line sum
 (BT-106, `BR-DEC-09`), the total without VAT (BT-109, `BR-DEC-12`), the VAT total
 (BT-110, `BR-DEC-13`), the total with VAT (BT-112, `BR-DEC-14`), the VAT total in the
 accounting currency (BT-111, `BR-DEC-15`), the paid amount (BT-113, `BR-DEC-16`), each
@@ -25,9 +25,7 @@ Rounding each amount independently at the serialiser breaks the identities:
 
 ## Round the leaves, derive the aggregates
 
-The only construction that satisfies both is to round the **leaves** once and derive
-every aggregate from the rounded leaves — never to round an aggregate. A `Document`
-does exactly that at build, and holds nothing else:
+`Document::builder` rounds each component once and sums the rounded amounts.
 
 ```rust
 use billing::{Amount, AmountScale, Currency, Document, Line, Percent, Vat};
@@ -53,12 +51,11 @@ tax — are reduced **once, from their exact value** (`0.004999` → `0.00`, not
 `0.005` → `0.01`). Every [total](../totals/) is a sum of reduced leaves, so a
 `Document` at `AmountScale::EN16931` is two-decimal by construction.
 
-## BT-146 is not capped, and rounding it is fatal
+## Why keep the full unit price (BT-146)? {#unit-price}
 
-**No rule caps a unit price** (BT-146), so the crate keeps prices as exact
-`Decimal`s. `PEPPOL-EN16931-R120` multiplies the price by the quantity and compares it
-to BT-131 within ±0.02, so rounding an average price "to be tidy" scales the error by
-the whole period's consumption:
+A unit price can carry more precision than a line net. Keep the price as
+a `Decimal`. Under `PEPPOL-EN16931-R120`, rounding an average price early
+can move the net outside the ±0.02 tolerance when usage is high.
 
 ```rust
 use billing::{AmountScale, Currency, Decimal, Document, Line, Price, Quantity, UnitPrice, rate_series};
@@ -81,20 +78,17 @@ Render the price the engine computed; never re-derive it from a rounded total.
 
 ## Where this crate stops {#the-layer-above}
 
-`billing` answers *what are the amounts?* Everything else an EN 16931 invoice needs is
-identity, syntax or code-list data, and lives one layer up, in
-[**`en16931`**](https://crates.io/crates/en16931) (the semantic model and its business
-rules as Rust types) and [**`en16931-formats`**](https://crates.io/crates/en16931-formats)
-(UBL 2.1 and UN/CEFACT CII in both directions, the XRechnung CIUS, ZUGFeRD /
-Factur-X).
-
-| Crate | Answers |
+| Crate | Responsibility |
 |---|---|
-| **`billing`** | *What are the amounts?* |
-| **`en16931`** | *Is this a lawful invoice?* |
-| **`en16931-formats`** | *How does it go on the wire?* |
+| `billing` | Calculate amounts and reconcile totals |
+| [`en16931`](https://crates.io/crates/en16931) | Represent an invoice and check business rules |
+| [`en16931-formats`](https://crates.io/crates/en16931-formats) | Read and write UBL and CII |
 
-These are **owned by `en16931`**, not this crate:
+Check that the adapter supports your billing version. The `en16931` 0.13
+adapter requires `billing` 0.20. See the [validator guide](https://github.com/hupe1980/billing/tree/main/tools/validator)
+for the isolated compatibility test.
+
+The invoice model supplies the following fields.
 
 | Concern | Business terms and rules |
 |---|---|
@@ -106,15 +100,3 @@ These are **owned by `en16931`**, not this crate:
 | preceding invoice references | BG-3 (`BR-55`) |
 | parties and their identifiers | BG-4, BG-7 (`BR-CL-10`, `BR-CO-26`) |
 | code-list membership: currency, units, reason codes, VATEX | `BR-CL-04`, `BR-CL-05`, `BR-CL-22`, … |
-
-What stays here is the arithmetic: lines, allowances and charges, VAT attributes and
-the breakdown, the totals chain, paid amounts, cash rounding, the VAT accounting total,
-and the [Skonto and interest arithmetic](../payment-terms/) behind BT-20. `billing`
-does not depend on either crate.
-
-## EN 16931-1:2026
-
-The revised **EN 16931-1:2026** is not backward compatible, but its additions are
-mostly syntax and identity data for `en16931` / `en16931-formats`. Its arithmetic —
-[early payment discount](../payment-terms/), [gross split](../gross-pricing/) — is
-already here; `TaxCategory` is `#[non_exhaustive]`.

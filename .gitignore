@@ -52,4 +52,5 @@ target
 /specs/
 /.specify/
 /.claude/
+/.agents/skills/speckit-*/
 /FEEDBACK_*.md

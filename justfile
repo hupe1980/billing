@@ -150,8 +150,6 @@ site-verify:
 deny:
     cargo deny --all-features check
 
-# Against the newest published release. 0.15 → 0.16 is a declared breaking bump for a
-# 0.x crate, so the intended break passes; from 0.16.1 on, a break fails again.
 semver:
     cargo semver-checks check-release
 
@@ -230,3 +228,8 @@ release VERSION:
     @grep -q '^version *= *"{{ VERSION }}"' Cargo.toml || (echo "Cargo.toml version is not {{ VERSION }}" >&2; exit 1)
     git tag -a "v{{ VERSION }}" -m "Release v{{ VERSION }}"
     @echo "Run 'git push origin v{{ VERSION }}' to trigger release.yml."
+
+# Opt-in invoice interoperability checks (Java, Python 3, Rust 1.88+).
+validator:
+    python3 -B -m unittest discover -s tools/validator
+    python3 -B tools/validator/run.py

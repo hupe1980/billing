@@ -1,6 +1,6 @@
 +++
 title = "VAT"
-description = "VAT as an attribute of every line and adjustment: the ten UNCL 5305 categories, exemption reasons, and the BG-23 breakdown derived by grouping with the tax rounded once per group."
+description = "Group lines by VAT category and rate, handle exemptions and calculate the taxable base and tax per group."
 weight = 40
 +++
 

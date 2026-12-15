@@ -309,14 +309,11 @@ fn refusals() {
             .kind(),
         &ErrorKind::Overflow
     );
-    // A running column sum leaves i128.
+    // Lifetime products exceed i128, but each row and residual fits.
     let big = Decimal::from(1i64 << 62);
-    assert_eq!(split(big, &[dec!(1), big], 0).unwrap().len(), 2);
     assert_eq!(
-        split_matrix(&[big; 10], &[dec!(1), big], 0)
-            .unwrap_err()
-            .kind(),
-        &ErrorKind::Overflow
+        split_matrix(&[big; 10], &[dec!(1), big], 0).unwrap(),
+        vec![vec![dec!(1), big - dec!(1)]; 10]
     );
 }
 
@@ -354,4 +351,50 @@ fn s3_boundary_quotient_is_exact() {
             sum
         ));
     }
+}
+
+#[test]
+fn residuals_match_cumulative_reference() {
+    let weights = [2i128, 3, 5, 7];
+    let w = weights.iter().sum::<i128>();
+    let totals: Vec<_> = (-50..=50)
+        .map(|i: i128| if i % 2 == 0 { i } else { -i })
+        .collect();
+    let rows = split_matrix(
+        &totals
+            .iter()
+            .copied()
+            .map(Decimal::from)
+            .collect::<Vec<_>>(),
+        &weights.map(Decimal::from),
+        0,
+    )
+    .unwrap();
+    let mut held = [0; 4];
+    let mut cumulative = 0;
+    for (row, t) in rows.iter().zip(totals) {
+        cumulative += t;
+        let mut parts = weights.map(|x| t * x / w);
+        let mut order: Vec<_> = (0..4).filter(|&i| t * weights[i] % w != 0).collect();
+        order.sort_by_key(|&i| -t.signum() * (cumulative * weights[i] - (held[i] + parts[i]) * w));
+        let extra = (t - parts.iter().sum::<i128>()).abs();
+        for &i in order.iter().take(usize::try_from(extra).unwrap()) {
+            parts[i] += t.signum();
+        }
+        assert_eq!(row, &parts.map(Decimal::from));
+        for i in 0..4 {
+            held[i] += parts[i];
+        }
+    }
+    let wide = [
+        dec!(60000000000),
+        dec!(40000000000),
+        dec!(50000000000),
+        Decimal::new(1, 27),
+    ];
+    // The leading priority is 210 × 10^36 + 1 in the last row,
+    // beyond i128, while the products and resulting residuals fit.
+    let rows = split_matrix(&[dec!(1), dec!(0), dec!(-2)], &wide, 0).unwrap();
+    assert_eq!(rows[0][0], dec!(1));
+    assert_eq!(rows[2], [dec!(-1), dec!(0), dec!(-1), dec!(0)]);
 }

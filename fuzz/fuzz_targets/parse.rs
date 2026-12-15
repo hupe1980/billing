@@ -1,4 +1,4 @@
-//! Text in: `Amount::<P>::parse` for P ∈ {0, 2, 5}, `Currency::new`, and `Price`'s
+//! Text in: `ExactDecimal`, `Amount::<P>::parse` for P ∈ {0, 2, 5}, `Currency::new`, and `Price`'s
 //! string deserialiser.
 //!
 //! Asserts: no panic; an accepted value round-trips through its own rendering;
@@ -8,7 +8,7 @@
 //! agreement is only asserted on inputs both sides accept).
 #![no_main]
 
-use billing::{Amount, Currency, Price};
+use billing::{Amount, Currency, ExactDecimal, Price};
 use libfuzzer_sys::fuzz_target;
 use rust_decimal::Decimal;
 
@@ -27,7 +27,11 @@ fn amount<const P: u8>(s: &str) {
             "to_decimal round-trip of {s:?}"
         );
     }
-    if let (true, Ok(d)) = (in_grammar(s), Decimal::from_str_exact(s)) {
+    // Bound the recursive upstream parser independently of billing's parser.
+    if s.len() > 64 || !in_grammar(s) {
+        return;
+    }
+    if let Ok(d) = Decimal::from_str_exact(s) {
         match (parsed, Amount::<P>::from_decimal(d)) {
             (Ok(a), Ok(b)) => assert_eq!(a, b, "parse vs from_decimal on {s:?}"),
             (Ok(a), Err(e)) => panic!("parse accepted {s:?} as {a} but from_decimal refused: {e}"),
@@ -79,6 +83,12 @@ fuzz_target!(|data: &[u8]| {
     let Ok(s) = core::str::from_utf8(data) else {
         return;
     };
+    if let Ok(value) = s.parse::<ExactDecimal>() {
+        assert!(in_grammar(s));
+        let back = value.to_string().parse::<ExactDecimal>().unwrap();
+        assert_eq!(back, value);
+        assert_eq!(back.value().scale(), value.value().scale());
+    }
     amount::<0>(s);
     amount::<2>(s);
     amount::<5>(s);

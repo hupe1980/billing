@@ -13,6 +13,10 @@ use billing::{
 use rust_decimal::{Decimal, dec};
 
 fn main() -> Result<(), billing::Error> {
+    invoices().map(drop)
+}
+
+pub fn invoices() -> Result<Vec<Document>, billing::Error> {
     let scale = AmountScale::EN16931;
     let reduced = Vat::standard(Percent::new(dec!(7)))?;
 
@@ -146,5 +150,5 @@ fn main() -> Result<(), billing::Error> {
         by_days[1].tax_inclusive_total()
     );
     assert_eq!(gross, share.tax_inclusive_total());
-    Ok(())
+    Ok(std::iter::once(supplier).chain(shares).collect())
 }

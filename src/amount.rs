@@ -482,6 +482,27 @@ impl<const P: u8> Amount<P> {
             .map_err(|_| ErrorKind::Overflow.into())
     }
 
+    /// Round the product of `num` divided by the product of `den` directly
+    /// to this amount's units. Empty products equal one. No intermediate
+    /// decimal projection or document scale is involved.
+    ///
+    /// ```
+    /// use billing::{Amount, Rounding};
+    /// use rust_decimal::dec;
+    /// let a = Amount::<8>::from_ratio(&[dec!(1)], &[dec!(3)], Rounding::HalfEven)?;
+    /// assert_eq!(a.to_raw(), 33_333_333);
+    /// # Ok::<(), billing::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::DivisionByZero`] for a zero denominator factor.
+    /// [`ErrorKind::Overflow`] when the bounded ratio calculation or the
+    /// rounded signed 64-bit count exceeds its range.
+    pub fn from_ratio(num: &[Decimal], den: &[Decimal], rounding: Rounding) -> Result<Self> {
+        let f = crate::decimal::Fraction::of(num, den)?;
+        Self::from_units(f.units(u32::from(P), rounding)?)
+    }
+
     /// Parse `[+-]digits[.digits]`: `.` is the only separator, at least one
     /// digit on each side of it (`.5` and `5.` are refused), no exponent, no
     /// spaces, no grouping, no `_`. Acceptance is by **value**: trailing zeros

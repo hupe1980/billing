@@ -1,6 +1,6 @@
 +++
 title = "Corrections and bounds"
-description = "Document::negated for credits, Document::concat for merging with VAT rounded once over the union, and minimum and maximum bounds settled into an ordinary line."
+description = "Reverse a bill, combine documents and apply minimum charges or caps with the Rust billing library."
 weight = 80
 +++
 

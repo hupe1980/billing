@@ -20,7 +20,7 @@ use core::fmt::Debug;
 use billing::{
     Adjust, AdjustmentKind, Advance, Aggregation, Amount, AmountScale, Basis, Billed, Bound,
     BoundKind, CashRounding, Credit, CreditPlacement, Currency, Document, DocumentAdjustment,
-    EarlyPaymentDiscount, Exemption, FeeTotal, InterestSegment, Line, LineAdjustment, Meter,
+    EarlyPaymentDiscount, ExactDecimal, Exemption, FeeTotal, InterestSegment, Line, LineAdjustment, Meter,
     PackageRounding, Payment, Percent, Percentile, Piece, Price, Quantity, Rounding, Sample,
     SeriesTotal, Tariff, TaxCategory, Tier, Tiers, TransactionFee, UnitConversion, UnitPrice,
     Usage, Vat, VatAccounting,
@@ -56,6 +56,7 @@ fn roundtrip<T: Serialize + DeserializeOwned + PartialEq + Debug>(data: &[u8]) -
 
 fuzz_target!(|data: &[u8]| {
     // Money.
+    roundtrip::<ExactDecimal>(data);
     roundtrip::<Amount<0>>(data);
     roundtrip::<Amount<2>>(data);
     roundtrip::<Amount<5>>(data);

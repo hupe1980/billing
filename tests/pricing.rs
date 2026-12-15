@@ -16,7 +16,7 @@ fn p(x: Decimal) -> Price {
 }
 
 fn total(pieces: &[Piece]) -> Decimal {
-    pieces.iter().map(|x| x.exact_net().unwrap()).sum()
+    pieces.iter().map(|x| x.exact_net().unwrap().value()).sum()
 }
 
 /// A VAT-free document at `scale` over `lines`.
@@ -619,7 +619,7 @@ fn us4_graduated_percentage() {
     assert_eq!(
         pieces
             .iter()
-            .map(|x| x.exact_net().unwrap())
+            .map(|x| x.exact_net().unwrap().value())
             .collect::<Vec<_>>(),
         [dec!(290), dec!(95)]
     );
@@ -853,4 +853,156 @@ fn a_zero_fee_line_keeps_a_positive_quantity() {
     assert_eq!((fee.charged, fee.fee), (3, dec!(0)));
     let line = fee.into_line("fees", "C62");
     assert_eq!(line.quantity().value(), dec!(3));
+}
+
+#[test]
+fn exact_net_preserves_fractions_and_refuses_loss() {
+    use billing::{LineAdjustment, UnitPrice};
+    let tiny = Decimal::new(1, 28);
+    for sign in [dec!(-1), dec!(1)] {
+        let third = Aggregation::Mean
+            .apply([sign, dec!(0), dec!(0)].map(Sample::new))
+            .unwrap()
+            .unwrap();
+        for (q, price, want) in [
+            (third, dec!(1), None),
+            (third, dec!(0.015), Some(sign * dec!(0.005))),
+            (Usage::from(sign * tiny), dec!(0.5), None),
+            (
+                Usage::from(sign * tiny * dec!(2)),
+                dec!(0.50),
+                Some(sign * tiny),
+            ),
+        ] {
+            let line = Line::from_usage("q", q, "C62", UnitPrice::new(p(price)));
+            let piece = Tariff::PerUnit(p(price)).rate(q).unwrap().remove(0);
+            assert_eq!(piece.preview_net().unwrap(), line.preview_net().unwrap());
+            for result in [piece.exact_net(), line.exact_net()] {
+                if let Some(v) = want {
+                    assert_eq!(result.unwrap().value(), v);
+                } else {
+                    assert!(matches!(
+                        result.unwrap_err().kind(),
+                        ErrorKind::ExcessPrecision { .. }
+                    ));
+                }
+            }
+            if price == dec!(0.015) {
+                assert_eq!(
+                    document(AmountScale::EN16931, vec![line])
+                        .line_net(0)
+                        .to_decimal(),
+                    sign * dec!(0.01)
+                );
+            }
+        }
+    }
+    let line = Line::fixed("x", dec!(3))
+        .with_net(dec!(10))
+        .with_adjustment(LineAdjustment::charge(dec!(1)))
+        .with_adjustment(LineAdjustment::allowance(dec!(2)));
+    assert_eq!(line.exact_net().unwrap().value(), dec!(9));
+    let err = line
+        .with_net(Decimal::MAX)
+        .with_adjustment(LineAdjustment::charge(tiny))
+        .exact_net()
+        .unwrap_err();
+    assert_eq!(err.location(), Some(&Location::Adjustment(0)));
+    let mut piece = Tariff::PerUnit(p(dec!(10)))
+        .rate(dec!(1))
+        .unwrap()
+        .remove(0);
+    piece.flat = Some(tiny);
+    assert!(matches!(
+        piece.exact_net().unwrap_err().kind(),
+        ErrorKind::ExcessPrecision { .. }
+    ));
+}
+
+#[test]
+fn occupied_tiers_match_keyed_union() {
+    for n in [3, 64, 4096] {
+        let tiers = Tiers::new(
+            (1..n)
+                .map(|k| Tier::up_to(Decimal::from(k), p(Decimal::from(k % 5))).with_flat(dec!(1)))
+                .chain([Tier::above(p(dec!(2)))]),
+        )
+        .unwrap();
+        check_union(tiers, Decimal::from(n));
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn random_occupied_tiers(prices in proptest::collection::vec(0i64..10,1..60)) {
+        let n=Decimal::from(prices.len()+1);
+        let tiers=Tiers::new(prices.into_iter().enumerate().map(|(k,price)|Tier::up_to(Decimal::from(k+1),p(Decimal::from(price))).with_flat(Decimal::from(price%3))).chain([Tier::above(p(dec!(2)))])).unwrap();
+        check_union(tiers,n);
+    }
+}
+
+fn check_union(tiers: Tiers, n: Decimal) {
+    for tariff in [Tariff::Volume(tiers.clone()), Tariff::Graduated(tiers)] {
+        let mut reference = BTreeMap::new();
+        for (q, s) in [(dec!(1), dec!(-1)), (n, dec!(1))] {
+            for piece in tariff.rate(q).unwrap() {
+                let entry = reference
+                    .entry(piece.tier)
+                    .or_insert((Decimal::ZERO, Decimal::ZERO));
+                entry.0 += piece.quantity.to_decimal() * s;
+                entry.1 += piece.flat.unwrap_or_default() * s;
+            }
+        }
+        reference.retain(|_, v| *v != (Decimal::ZERO, Decimal::ZERO));
+        let (pieces, _) = tariff.rate_increment(billed_at(dec!(1)), n).unwrap();
+        let got: Vec<_> = pieces
+            .iter()
+            .map(|x| {
+                (
+                    x.tier,
+                    (x.quantity.to_decimal(), x.flat.unwrap_or_default()),
+                )
+            })
+            .collect();
+        assert_eq!(got, reference.into_iter().collect::<Vec<_>>());
+        let (lines, _) = tariff
+            .increment_lines(billed_at(dec!(1)), n, AmountScale::EN16931, "x", "C62")
+            .unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .map(|l| l.exact_net().unwrap().value())
+                .sum::<Decimal>(),
+            total(&pieces)
+        );
+    }
+}
+
+#[test]
+fn exact_net_matches_integer_divisibility() {
+    use billing::{Quantity, UnitPrice};
+    for base in 1..=40i64 {
+        for q in -12..=12i64 {
+            let line = Line::new(
+                "ratio",
+                Quantity::new(Decimal::from(q), "C62"),
+                UnitPrice::new(p(dec!(1))).with_base_quantity(Decimal::from(base)),
+            );
+            let units = i128::from(q) * 10i128.pow(28);
+            let d = i128::from(base);
+            if units % d == 0 && (units / d).abs() < (1i128 << 96) {
+                assert_eq!(
+                    line.exact_net().unwrap().value(),
+                    Decimal::from_i128_with_scale(units / d, 28)
+                );
+            } else if units % d != 0 {
+                assert!(matches!(
+                    line.exact_net().unwrap_err().kind(),
+                    ErrorKind::ExcessPrecision { .. }
+                ));
+            } else {
+                assert_eq!(line.exact_net().unwrap().value(), Decimal::from(q / base));
+            }
+        }
+    }
 }

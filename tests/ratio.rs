@@ -568,7 +568,7 @@ fn internal_quotients_round_once() {
         Quantity::new(Decimal::MAX, "C62"),
         UnitPrice::new(Price::new(dec!(31))).with_base_quantity(dec!(31)),
     );
-    assert_eq!(line.exact_net().unwrap(), Decimal::MAX);
+    assert_eq!(line.exact_net().unwrap().value(), Decimal::MAX);
     // A 28-digit price over base 3: one half-even rounding.
     let third = Line::new(
         "kWh",
@@ -577,9 +577,73 @@ fn internal_quotients_round_once() {
             .with_base_quantity(dec!(3)),
     );
     assert_eq!(
-        third.exact_net().unwrap(),
+        third.preview_net().unwrap(),
         Rounding::HalfEven
             .ratio(&[dec!(2), dec!(1.0000000000000000000000000001)], &[dec!(3)])
             .unwrap()
+    );
+}
+
+#[test]
+fn fixed_ratio_rounds_once() {
+    fn check<const P: u8>() {
+        for mode in MODES {
+            for i in -19i64..=19 {
+                let num = [Decimal::new(i, u32::from(P)), dec!(3)];
+                let den = [dec!(2), dec!(3)];
+                let got = Amount::<P>::from_ratio(&num, &den, mode).unwrap();
+                let up = match mode {
+                    Rounding::TowardZero => false,
+                    Rounding::AwayFromZero | Rounding::HalfAwayFromZero => true,
+                    Rounding::HalfEven => i.abs() % 4 == 3,
+                };
+                assert_eq!(got.to_raw(), i / 2 + i % 2 * i64::from(up));
+                if P <= 5 {
+                    assert_eq!(
+                        got,
+                        AmountScale::new(P, mode)
+                            .unwrap()
+                            .reduce_ratio::<P>(&num, &den)
+                            .unwrap()
+                    );
+                }
+            }
+            for raw in [i64::MIN, i64::MAX] {
+                assert_eq!(
+                    Amount::<P>::from_ratio(&[Decimal::new(raw, u32::from(P))], &[], mode)
+                        .unwrap()
+                        .to_raw(),
+                    raw
+                );
+            }
+        }
+    }
+    check::<0>();
+    check::<1>();
+    check::<2>();
+    check::<3>();
+    check::<4>();
+    check::<5>();
+    check::<6>();
+    check::<8>();
+    check::<18>();
+    let ratio = Amount::<18>::from_ratio;
+    let mode = Rounding::HalfEven;
+    assert_eq!(
+        Amount::<8>::from_ratio(&[dec!(1)], &[dec!(3)], mode)
+            .unwrap()
+            .to_raw(),
+        33333333
+    );
+    assert!(ratio(&[dec!(9)], &[], mode).is_ok());
+    assert_eq!(
+        ratio(&[dec!(10)], &[], mode).unwrap_err().kind(),
+        &ErrorKind::Overflow
+    );
+    let num = [Decimal::MAX, Decimal::MAX, Decimal::MAX, Decimal::ZERO];
+    assert_eq!(ratio(&num, &[], mode).unwrap(), Amount::ZERO);
+    assert_eq!(
+        ratio(&num, &[dec!(0)], mode).unwrap_err().kind(),
+        &ErrorKind::DivisionByZero
     );
 }
