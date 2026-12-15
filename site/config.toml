@@ -3,11 +3,7 @@
 base_url = "https://hupe1980.github.io/billing"
 
 title = "billing — EN 16931 invoice arithmetic for Rust"
-description = """\
-EN 16931 invoice arithmetic for Rust: fixed-point money, sign-symmetric rounding, \
-exact largest-remainder splits, tariffs, VAT derived by grouping, and documents whose \
-totals are derived once from their inputs.\
-"""
+description = "Calculate EN 16931 invoice totals, VAT and usage charges in Rust with fixed-point money, checked decimals and explicit rounding. Supports no_std."
 author = "hupe1980"
 
 default_language = "en"
@@ -37,7 +33,7 @@ index_format = "elasticlunr_json"
 repo = "https://github.com/hupe1980/billing"
 crate = "https://crates.io/crates/billing"
 api_docs = "https://docs.rs/billing"
-version = "0.16"
+version = "0.21.0"
 # Used for the Open Graph / Twitter card image and the JSON-LD logo.
 og_image = "/og.png"
 

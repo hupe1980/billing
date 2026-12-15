@@ -28,6 +28,7 @@ pub use currency::Currency;
 pub use decimal::serde_str as decimal_str;
 pub use document::{Basis, Bound, BoundKind, Document, DocumentBuilder};
 pub use error::{Error, ErrorKind, Location, Result};
+pub use exact::ExactDecimal;
 pub use line::{
     Adjust, AdjustmentKind, DocumentAdjustment, Line, LineAdjustment, apportion, per_unit_levy,
 };

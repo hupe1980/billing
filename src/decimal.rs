@@ -1,6 +1,5 @@
 //! The crate's one decimal grammar, `[+-]digits[.digits]`, and the serde string
-//! codec built on it. Private: the public entry points are `Amount::parse` and the
-//! serde impls.
+//! codec used by `Amount`, `ExactDecimal` and the serde impls.
 
 use rust_decimal::Decimal;
 
@@ -63,35 +62,39 @@ pub(crate) fn parse(s: &str) -> Result<Decimal> {
     // carry nothing. A written scale is kept wherever it fits ("1.50" stays
     // scale 2); where it does not, one fraction digit is kept ("1.0"), then
     // none (the integer alone, for "79228162514264337593543950335.0").
-    let frac = trim_zeros(lexed.frac);
-    let exact = Decimal::from_str_exact(lexed.unsigned)
-        .ok()
-        .or_else(|| {
-            let kept = lexed.frac.get(..frac.len().max(1))?;
-            Decimal::from_str_exact(&alloc::format!("{}.{}", lexed.int, kept)).ok()
-        })
-        .or_else(|| {
-            frac.is_empty()
-                .then(|| Decimal::from_str_exact(lexed.int).ok())?
-        });
+    // rust_decimal parses integer digits recursively. Skip leading zeros
+    // before every call, retaining one digit for zero and proper fractions.
+    let digits = lexed.int.trim_start_matches('0').len().max(1);
+    if digits > 29 {
+        return Err(ErrorKind::Overflow.into());
+    }
+    let unsigned = &lexed.unsigned[lexed.int.len() - digits..];
+    let int = &unsigned[..digits];
+    let exact = Decimal::from_str_exact(unsigned).ok().or_else(|| {
+        let frac = trim_zeros(lexed.frac);
+        if frac.len() == lexed.frac.len() {
+            return None;
+        }
+        let shortened = &unsigned[..digits + 1 + frac.len().max(1)];
+        Decimal::from_str_exact(shortened)
+            .ok()
+            .or_else(|| frac.is_empty().then(|| Decimal::from_str_exact(int).ok())?)
+    });
     if let Some(d) = exact {
         return Ok(if lexed.negative { -d } else { d });
     }
-    let zeros = lexed.int.bytes().take_while(|&b| b == b'0').count();
-    // 29 integer digits can exceed 2^96 − 1; more always do.
-    if lexed.int.len() - zeros > 28 {
+    // A 29-digit integer can still fit. At MAX any remaining nonzero
+    // fraction puts the value out of range, even if it rounds back to MAX.
+    if digits == 29 && Decimal::from_str_exact(int).map_or(true, |v| v >= Decimal::MAX) {
         return Err(ErrorKind::Overflow.into());
     }
-    // Too many fraction digits: report the value rounded to Decimal's 28
-    // decimals, the most it can say.
-    let rounded = lexed
-        .unsigned
+    let rounded = unsigned
         .parse::<Decimal>()
         .map_err(|_| ErrorKind::Overflow)?;
     let value = if lexed.negative { -rounded } else { rounded };
     Err(ErrorKind::ExcessPrecision {
         value,
-        decimals: 28,
+        decimals: value.scale() as u8,
     }
     .into())
 }
@@ -192,6 +195,9 @@ impl Fraction {
     fn build(num: &[Decimal], den: &[Decimal]) -> Result<Self> {
         if den.iter().any(Decimal::is_zero) {
             return Err(ErrorKind::DivisionByZero.into());
+        }
+        if num.iter().any(Decimal::is_zero) {
+            return Self::of(&[Decimal::ZERO], &[]);
         }
         let one = U256::from_u128(1);
         let mut f = Self {
@@ -391,6 +397,45 @@ impl Fraction {
     /// [`ErrorKind::Overflow`] when the magnitude reaches `MAX + 1` or the
     /// mode rounds it past `MAX`.
     pub(crate) fn to_decimal(&self, rounding: Rounding) -> Result<Decimal> {
+        self.project(rounding, false)
+    }
+
+    pub(crate) fn exact_price(
+        q: Decimal,
+        price: Decimal,
+        den: Decimal,
+        base: Decimal,
+    ) -> Result<crate::ExactDecimal> {
+        if base.is_zero() {
+            return Err(ErrorKind::InvalidBaseQuantity.into());
+        }
+        if den == Decimal::ONE && base == Decimal::ONE {
+            return crate::exact::mul(q, price).map(Into::into);
+        }
+        Self::of(&[q, price], &[den, base])?
+            .project(Rounding::HalfEven, true)
+            .map(Into::into)
+    }
+
+    /// At five places the tolerance is 2000 raw units. Both integers
+    /// bracketing the signed quotient must lie in the closed interval.
+    pub(crate) fn within_slack(&self, observed: crate::Amount) -> Result<bool> {
+        let center = i128::from(observed.to_raw());
+        let s = self.scaled(
+            self.e.saturating_add(5),
+            U256::from_u128(i128::MAX.unsigned_abs()),
+        )?;
+        let mag =
+            s.q.to_u128()
+                .and_then(|v| i128::try_from(v).ok())
+                .ok_or(ErrorKind::Overflow)?;
+        let t = if self.negative { -mag } else { mag };
+        let range = center - 2000..=center + 2000;
+        Ok(range.contains(&t)
+            && (s.exact || range.contains(&(t + if self.negative { -1 } else { 1 }))))
+    }
+
+    fn project(&self, rounding: Rounding, strict: bool) -> Result<Decimal> {
         use core::cmp::Ordering::{Equal, Greater, Less};
         const M: u128 = (1 << 96) - 1;
         if self.n.is_zero() {
@@ -477,6 +522,16 @@ impl Fraction {
         let sig = i128::try_from(sig).map_err(|_| overflow())?;
         let d = Decimal::try_from_i128_with_scale(if self.negative { -sig } else { sig }, sc)
             .map_err(|_| overflow())?;
+        if strict && !exact {
+            if lo == (M, 0) {
+                return Err(overflow());
+            }
+            return Err(ErrorKind::ExcessPrecision {
+                value: d,
+                decimals: u8::try_from(sc).map_err(|_| overflow())?,
+            }
+            .into());
+        }
         Ok(d.normalize())
     }
 }
@@ -811,14 +866,12 @@ mod tests {
         // precision, not overflow.
         assert!(matches!(
             parse("1234567890123456789012345678.12").unwrap_err().kind(),
-            ErrorKind::ExcessPrecision { decimals: 28, .. }
+            ErrorKind::ExcessPrecision { decimals: 1, .. }
         ));
-        // 29 integer digits are refused as overflow even when they would fit
-        // 2^96 once the fraction is rounded away.
-        assert_eq!(
+        assert!(matches!(
             parse("70000000000000000000000000000.5").unwrap_err().kind(),
-            &ErrorKind::Overflow
-        );
+            ErrorKind::ExcessPrecision { decimals: 0, .. }
+        ));
         // The reported value keeps the sign.
         let ErrorKind::ExcessPrecision { value, .. } = *parse("-0.12345678901234567890123456789")
             .unwrap_err()

@@ -1,18 +1,11 @@
 +++
 title = "Documentation"
-description = "How to rate usage, attach VAT, derive EN 16931 totals, split documents exactly and settle them — with the rules cited so you can check them."
+description = "Calculate invoice totals, rate usage, split costs and handle VAT in Rust. Each guide includes tested examples."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
 insert_anchor_links = "left"
 +++
-
-`billing` is a calculation library: you state what was supplied, at what price and
-under which VAT treatment; it derives the line nets, the VAT breakdown and every
-EN 16931 total. No I/O.
-
-These pages are the guide; [docs.rs](https://docs.rs/billing) is the API reference.
-Every Rust example here is compiled and run against the crate.
 
 ## Where to start
 

@@ -1,6 +1,6 @@
 +++
 title = "Errors"
-description = "One Error type: kind() says why, location() says where (0-based), rule() names the EN 16931 or Peppol rule it enforces. Match on those, not on the text."
+description = "Find the cause of a billing error, locate the input and look up its EN 16931 or Peppol rule when available."
 weight = 110
 +++
 
@@ -102,8 +102,10 @@ returned is hash-locked against the pinned Schematron (`just check-citations`).
 | settlement | `InvalidCashRounding`, `InvalidVatAccounting`, `InvalidRate`, `InvalidCredit`, `UnmatchedAdvance` |
 | combining | `CurrencyMismatch`, `ScaleMismatch`, `SettingMismatch`, `ConflictingSetting`, `Empty` |
 
-`Overflow` is never approximated. A value with excess digits that is also out of
-range reports `ExcessPrecision`.
+`Overflow` is never approximated. For `ExactDecimal` and `billing::exact`, any
+result outside ±`Decimal::MAX` is `Overflow`, even by a fraction. In range,
+`ExcessPrecision` means a nonzero digit would be lost. Its `value` can be a
+rounded diagnostic. Never use that field as the amount to bill.
 
 ## Panics
 
@@ -113,3 +115,27 @@ The crate's fallible functions never panic. Two things do, by contract:
   use the `checked_*` methods for untrusted magnitudes;
 - the indexed accessors `line_net(i)`, `line_adjustment_amounts(i)` and
   `adjustment_amount(i)`, for an index out of range, like slice indexing.
+
+## Tolerance at the last digit
+
+An adjustment basis outside the inclusive ±0.02 interval fails the build with
+`AdjustmentBasis`. A stated line outside the interval appears in
+`price_inconsistent()`. Both compare the mathematical ratio using wire
+operands before any decimal projection.
+
+```rust
+use billing::{AmountScale, Currency, Decimal, Document, Line, Price, Quantity, UnitPrice};
+use rust_decimal::dec;
+
+let price = Decimal::ONE + Decimal::new(1, 28);
+let line = Line::new("meter", Quantity::new(dec!(0.02), "C62"),
+    UnitPrice::new(Price::new(price))).with_net(Decimal::ZERO);
+let doc = Document::builder(Currency::EUR, AmountScale::EN16931).line(line).build()?;
+assert_eq!(doc.price_inconsistent(), vec![0]);
+```
+
+The [Peppol price assertion](https://docs.peppol.eu/poacc/billing/3.0/2026-Q4/rules/ubl-peppol/PEPPOL-EN16931-R120/)
+divides price by base first. For quantity 0.03, price 2, base 3 and a
+stated zero, the mathematical difference is exactly 0.02. Saxon-HE 12.9
+evaluated the expression as 0.02000000000000000001. Check the recipient's
+profile separately, including how it treats warnings.

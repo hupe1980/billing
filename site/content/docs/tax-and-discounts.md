@@ -1,6 +1,6 @@
 +++
 title = "Allowances, charges and levies"
-description = "Line allowances and charges (BG-27/28), document allowances and charges (BG-20/21), apportioning a discount across VAT groups, and per-unit levies as ordinary lines."
+description = "Apply line discounts, document allowances, charges and per-unit levies. Allocate adjustments across VAT groups."
 weight = 50
 +++
 
@@ -130,8 +130,9 @@ assert_eq!(doc.tax_exclusive_total(), Amount::parse("950.00")?);
 ## Per-unit levies
 
 Electricity tax, concession fees: a rate per unit supplied. `per_unit_levy` sums the
-selected lines' quantity and returns **one ordinary line**, taxed like any other (the
-levy is part of the VAT base, §10 UStG):
+selected quantities and returns **one ordinary line**, taxed like any other.
+For a metered average it uses the original fraction. One third of a unit at
+0.015 gives 0.005, which settles to 0.01 at two places with half-away rounding.
 
 ```rust
 use billing::{Amount, AmountScale, Currency, Document, Line, Percent, Price, Quantity, UnitPrice, Vat, per_unit_levy};

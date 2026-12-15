@@ -1,6 +1,6 @@
 +++
 title = "Money and rounding"
-description = "Amount<P>, the four sign-symmetric rounding modes, AmountScale and reducing once, and why a Price is not money until it is multiplied by a quantity."
+description = "Choose ExactDecimal for checked arithmetic or Amount for fixed units. Round a ratio once, parse prices and export cents in Rust."
 weight = 20
 +++
 
@@ -59,6 +59,23 @@ Display rounding is presentation only; reduce emitted or summed amounts with
 ## No multiplication on `Amount`
 
 There is no `Amount × Decimal` or `Amount ÷ Decimal`: both would hide a rounding.
+For a fixed target from 0 through 18 places, use `Amount::from_ratio`.
+The factors are multiplied and divided before a single rounding to raw
+units. The document scale stays limited to five places. A zero divisor
+fails even for a zero numerator. Intermediate and final ranges are checked.
+
+```rust
+use billing::{Amount, Decimal, Rounding};
+use rust_decimal::dec;
+
+let third = Amount::<8>::from_ratio(&[dec!(1)], &[dec!(3)], Rounding::HalfEven)?;
+assert_eq!(third.to_raw(), 33_333_333);
+// Just below a half-cent. A Decimal product could round up to the tie.
+let factor = dec!(0.01) - Decimal::new(1, 28);
+let cents = Amount::<2>::from_ratio(&[dec!(0.50), factor], &[], Rounding::HalfAwayFromZero)?;
+assert_eq!(cents, Amount::ZERO);
+```
+
 `reduce_ratio` multiplies and divides exactly (a 256-bit intermediate) and rounds
 **once**; it never panics, where `Decimal`'s `*` panics on overflow and rounds past
 28 digits:
@@ -81,10 +98,40 @@ this way, from its exact value.
 
 ## Exact arithmetic on your own decimals {#exact}
 
-When you compute with your own `Decimal`s — an adjustment, a fee, a quantity times a
-unit price — `Decimal`'s `checked_add` and `checked_mul` still **round** when the exact
-result needs more than 28 decimals or 96 mantissa bits. `billing::exact` returns the
-exact result or refuses:
+Use `ExactDecimal` for a chain of calculations before settlement. It occupies
+the same space as `Decimal` and carries its full 96-bit magnitude and scale
+from 0 to 28. Each checked operation returns another exact value or fails.
+A quantity of 2 × 10⁻²⁸ at €0.50 gives exactly €10⁻²⁸. Halving that result
+would need a 29th decimal place.
+
+```rust
+use billing::{Amount, AmountScale, ErrorKind, ExactDecimal};
+
+let quantity: ExactDecimal = "0.0000000000000000000000000002".parse()?;
+let half: ExactDecimal = "0.50".parse()?;
+let net = quantity.checked_mul(half)?;
+assert_eq!(net.to_string(), "0.0000000000000000000000000001");
+assert!(matches!(net.checked_mul(half).unwrap_err().kind(),
+    ErrorKind::ExcessPrecision { .. }));
+assert!(Amount::<18>::try_from(net).is_err());
+
+let old: ExactDecimal = "3.00".parse()?;
+let new = old.checked_add("1.005".parse()?)?;
+let delta = new.checked_sub(old)?;
+assert!(Amount::<2>::try_from(delta).is_err());
+let cents = AmountScale::EN16931.reduce::<2>(delta.value())?;
+assert_eq!(cents.to_string(), "1.01");
+```
+
+With `serde`, an `ExactDecimal` field accepts only decimal strings. Written
+scale survives when it fits, so `"1.50"` stays `"1.50"`. Extra trailing
+zeros can be discarded to fit. Parse the original text directly when precision
+matters. `ExactDecimal::from(decimal)` preserves the value it receives and
+cannot recover digits lost earlier. `ExactDecimal::from(amount)` preserves
+the fixed scale of an existing amount.
+
+For one operation on plain decimals, `billing::exact` applies the same checks.
+A plain `Decimal` can round even when its own `checked_*` method succeeds.
 
 ```rust
 use billing::{Decimal, ErrorKind, exact};
@@ -119,7 +166,7 @@ There is no `exact::div`: a quotient is rarely exact. Divide with
 | `checked_add`, `checked_sub`, `checked_neg`, `checked_abs`, `checked_sum` | `Err(Overflow)` |
 | `parse`, `from_decimal`, `from_decimal_rounded`, `round_to`, `round_to_increment`, `rescale`, `exact`, `split` | `Err`, never a panic |
 | `AmountScale::reduce`, `reduce_ratio`, `round`, `decimal`, `minor_units` | `Err`, never a panic |
-| `exact::add`, `exact::sub`, `exact::mul` | `Err`, never a panic, never a rounded value |
+| `ExactDecimal` checked operations and `exact::add`, `exact::sub`, `exact::mul` | `Err`, never a panic, never a rounded value |
 | `Rounding::ratio` | `Err(Overflow)` only when the result does not fit |
 
 Use the `checked_*` family for anything fed by untrusted input.
@@ -253,7 +300,7 @@ use rust_decimal::dec;
 // 12.00 per 100 kg, 250 kg delivered: 250 × 12 / 100 = 30.
 let per_100kg = UnitPrice::new(Price::new(dec!(12))).with_base_quantity(dec!(100)).with_unit("KGM");
 let line = Line::new("gravel", Quantity::new(dec!(250), "KGM"), per_100kg);
-assert_eq!(line.exact_net()?, dec!(30));
+assert_eq!(line.exact_net()?.value(), dec!(30));
 
 // A refund is a negative quantity at a non-negative price.
 let refund = Line::fixed("refund", dec!(-50));
@@ -282,7 +329,7 @@ assert_eq!(NOK.to_string(), "NOK");
 
 ## Serialisation
 
-With the `serde` feature, `Amount`, `Price` and every `Decimal` field of the crate
+With the `serde` feature, `Amount`, `ExactDecimal`, `Price` and every `Decimal` field of the crate
 serialise as decimal **strings** in the `parse` grammar; JSON numbers are refused.
 Derived reports (`VatGroup`, `CreditApplication`) serialise but do not deserialise.
 

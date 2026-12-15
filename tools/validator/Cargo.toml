@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "billing-validator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[dev-dependencies]
+billing = { path = "../.." }
+en16931 = { version = "=0.13.0", features = ["billing"] }
+en16931-formats = { version = "=0.13.0", features = ["ubl", "cii"] }
+rust_decimal = { version = "1.43", features = ["macros"] }
+
+[patch.crates-io]
+billing = { path = "adapter" }

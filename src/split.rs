@@ -47,8 +47,6 @@ fn weights(weights: &[Decimal]) -> Result<Weights> {
 /// One row: floors, remainders and the number of extra units, all for |total|.
 struct Row {
     negative: bool,
-    /// `|total|·wᵢ` (the quota numerator over `Σw`).
-    products: Vec<i128>,
     floors: Vec<i128>,
     rems: Vec<i128>,
     extra: usize,
@@ -56,19 +54,18 @@ struct Row {
 
 fn row(total: i128, w: &Weights) -> Result<Row> {
     let mag = total.checked_abs().ok_or(ErrorKind::Overflow)?;
-    let products = w
-        .ints
-        .iter()
-        .map(|&wi| mag.checked_mul(wi).ok_or(ErrorKind::Overflow))
-        .collect::<core::result::Result<Vec<_>, _>>()?;
-    let floors: Vec<i128> = products.iter().map(|p| p / w.sum).collect();
-    let rems: Vec<i128> = products.iter().map(|p| p % w.sum).collect();
+    let mut floors = Vec::with_capacity(w.ints.len());
+    let mut rems = Vec::with_capacity(w.ints.len());
+    for &wi in &w.ints {
+        let product = mag.checked_mul(wi).ok_or(ErrorKind::Overflow)?;
+        floors.push(product / w.sum);
+        rems.push(product % w.sum);
+    }
     // Σ floors ≤ mag, and mag − Σ floors = Σ rems / Σw < number of non-zero rems.
     let extra = mag - floors.iter().sum::<i128>();
     let extra = usize::try_from(extra).map_err(|_| ErrorKind::Overflow)?;
     Ok(Row {
         negative: total < 0,
-        products,
         floors,
         rems,
         extra,
@@ -78,14 +75,18 @@ fn row(total: i128, w: &Weights) -> Result<Row> {
 /// The crate's one largest-remainder step: one extra unit to each of the first
 /// `extra` candidates (non-zero `rems`), ordered by `key` descending, then index
 /// ascending. The caller guarantees `extra ≤` the number of candidates.
-pub(crate) fn hand_out(
+pub(crate) fn hand_out<K: Ord>(
     mut floors: Vec<i128>,
     rems: &[i128],
     extra: usize,
-    key: impl Fn(usize) -> i128,
+    key: impl Fn(usize) -> K,
 ) -> Vec<i128> {
     let mut order: Vec<usize> = (0..rems.len()).filter(|&i| rems[i] != 0).collect();
-    order.sort_by(|&a, &b| key(b).cmp(&key(a)).then(a.cmp(&b)));
+    // Only membership in the winning prefix matters. The index tie-break
+    // makes that set unique even with unstable selection.
+    if extra > 0 && extra < order.len() {
+        order.select_nth_unstable_by(extra, |&a, &b| key(b).cmp(&key(a)).then(a.cmp(&b)));
+    }
     for &i in order.iter().take(extra) {
         floors[i] += 1;
     }
@@ -93,7 +94,7 @@ pub(crate) fn hand_out(
 }
 
 /// [`hand_out`] over a row, then the row's sign.
-fn finish(r: &Row, key: impl Fn(usize) -> i128) -> Vec<i128> {
+fn finish<K: Ord>(r: &Row, key: impl Fn(usize) -> K) -> Vec<i128> {
     let mut parts = hand_out(r.floors.clone(), &r.rems, r.extra, key);
     if r.negative {
         for p in &mut parts {
@@ -219,7 +220,7 @@ pub fn split(total: Decimal, weights: &[Decimal], decimals: u8) -> Result<Vec<De
 ///
 /// # Errors
 /// As [`split`], for any row; additionally [`ErrorKind::Overflow`] if a
-/// recipient's running `Σ totalᵣ·wᵢ` leaves `i128`.
+/// recipient's signed residual scaled by the sum of weights leaves `i128`.
 pub fn split_matrix(
     totals: &[Decimal],
     weights_in: &[Decimal],
@@ -242,29 +243,31 @@ pub fn split_matrix(
             .collect();
     }
     let overflow = || Error::from(ErrorKind::Overflow);
-    // exact[i] = Σ totalᵣ·wᵢ (units × Σw); assigned[i] = Σ parts (units).
-    let mut exact = vec![0i128; n];
-    let mut assigned = vec![0i128; n];
+    // Signed exact entitlement less allocated units, scaled by the
+    // weight sum. Whole units cancel before they enter the accumulator.
+    let mut deficit = vec![0i128; n];
     let mut out = Vec::with_capacity(units.len());
     for &total in &units {
         let r = row(total, &w)?;
-        let sign: i128 = if r.negative { -1 } else { 1 };
-        // Deficit (× Σw) in the row's direction if i gets only its floor here.
-        let mut deficit = vec![0i128; n];
-        for i in 0..n {
-            let owed = exact[i]
-                .checked_add(sign * r.products[i])
+        let parts = finish(&r, |i| {
+            // Priorities can overflow only upwards. The carry sorts those
+            // values above all in-range priorities, in original order.
+            let (low, carry) = if r.negative {
+                r.rems[i].overflowing_sub(deficit[i])
+            } else {
+                r.rems[i].overflowing_add(deficit[i])
+            };
+            (carry, low)
+        });
+        for (i, d) in deficit.iter_mut().enumerate() {
+            let delta = if parts[i].abs() > r.floors[i] {
+                r.rems[i] - w.sum
+            } else {
+                r.rems[i]
+            };
+            *d = d
+                .checked_add(if r.negative { -delta } else { delta })
                 .ok_or_else(overflow)?;
-            let held = assigned[i]
-                .checked_add(sign * r.floors[i])
-                .and_then(|h| h.checked_mul(w.sum))
-                .ok_or_else(overflow)?;
-            deficit[i] = owed.checked_sub(held).ok_or_else(overflow)? * sign;
-        }
-        let parts = finish(&r, |i| deficit[i]);
-        for i in 0..n {
-            exact[i] += sign * r.products[i];
-            assigned[i] += parts[i];
         }
         out.push(units_to_decimals(parts, decimals)?);
     }

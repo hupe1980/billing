@@ -12,8 +12,8 @@
   <text x="80" y="300" font-family="system-ui, -apple-system, Segoe UI, sans-serif"
         font-size="86" font-weight="700" fill="#e6e9ef">billing</text>
   <text x="80" y="376" font-family="system-ui, -apple-system, Segoe UI, sans-serif"
-        font-size="40" fill="#9aa4b5">Invoice arithmetic a validator will accept.</text>
+        font-size="40" fill="#9aa4b5">EN 16931 invoice arithmetic for Rust</text>
   <text x="80" y="466" font-family="ui-monospace, Menlo, monospace" font-size="30"
-        fill="#9aa4b5">Fixed-point money · tariffs · VAT layers · EN 16931 totals</text>
+        fill="#9aa4b5">Fixed-point money · tariffs · VAT · exact splits</text>
   <rect x="80" y="520" width="300" height="4" fill="#79aaff"/>
 </svg>

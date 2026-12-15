@@ -1,6 +1,6 @@
 +++
 title = "Payment terms"
-description = "The arithmetic of payment terms: the Skonto amount and the per-group VAT correction it implies, and statutory late-payment interest rounded once across rate changes. The BT-20 text is the format's."
+description = "Calculate early payment discounts (Skonto), VAT corrections and late payment interest with explicit rounding."
 weight = 100
 +++
 

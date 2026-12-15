@@ -1,17 +1,17 @@
 +++
 title = "The totals chain"
-description = "BT-106 to BT-115 mapped onto Document's accessors, the order they are derived in, and which EN 16931 rules therefore hold by construction rather than by a check."
+description = "Map EN 16931 terms BT-106 through BT-115 to Rust accessors for invoice totals, VAT, payments and the amount due."
 weight = 60
 +++
 
 ## The chain
 
-`DocumentBuilder::build` derives the EN 16931 totals once, in the standard's order;
-`Document` exposes each as an infallible accessor:
+`DocumentBuilder::build` derives the EN 16931 totals from line nets and VAT groups.
+Use the following accessors on the resulting `Document`.
 
 | Term | Meaning | Accessor | Derived as | Rule |
 |---|---|---|---|---|
-| BT-131 | line net amount | `line_net(i)` | reduce(q × p ÷ base) + Σ reduce(charges) − Σ reduce(allowances) | — |
+| BT-131 | line net amount | `line_net(i)` | reduce(stated net or q × p ÷ base) + Σ reduce(charges) − Σ reduce(allowances) | — |
 | **BT-106** | sum of line net amounts | `line_total()` | Σ BT-131 | `BR-CO-10` |
 | **BT-107** | sum of document allowances | `allowance_total()` | Σ BT-92 | `BR-CO-11` |
 | **BT-108** | sum of document charges | `charge_total()` | Σ BT-99 | `BR-CO-12` |
@@ -82,9 +82,11 @@ reasons, and settlement. Each failure is an [`Error`](../errors/) with a locatio
 ## The one check that is left: `PEPPOL-EN16931-R120`
 
 R120 compares BT-131 with `quantity × price ÷ base + charges − allowances` within
-±0.02. A derived net always satisfies it at scale 2 and finer; a line that **states**
-its net (an interval series, a split share) can miss it, and `price_inconsistent()`
-lists those lines:
+±0.02. For a line that **states** its net, such as a split share,
+`price_inconsistent()` compares the displayed quantity using exact arithmetic.
+Derived lines settle from the original fraction and are outside this diagnostic.
+See [tolerance at the last digit](../errors/#tolerance-at-the-last-digit) for
+an example of processor-dependent rounding.
 
 ```rust
 use billing::{AmountScale, Currency, Document, Line, Price, Quantity, UnitPrice};

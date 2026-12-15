@@ -38,6 +38,10 @@ const SPOT: [Decimal; 24] = [
 ];
 
 fn main() -> Result<(), billing::Error> {
+    invoices().map(drop)
+}
+
+pub fn invoices() -> Result<Vec<Document>, billing::Error> {
     // Power: the rack draws 4.2 kWh per hour, 6.0 kWh while batch jobs run 10–16 h.
     let draw = |h: usize| {
         if (10..16).contains(&h) {
@@ -87,7 +91,10 @@ fn main() -> Result<(), billing::Error> {
         Tier::above(Price::new(dec!(0.70))),
     ])?);
     let pieces = bandwidth.rate(billed)?;
-    assert_eq!((pieces[0].tier, pieces[0].exact_net()?), (1, dec!(206.10)));
+    assert_eq!(
+        (pieces[0].tier, pieces[0].exact_net()?.value()),
+        (1, dec!(206.10))
+    );
 
     let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
         .default_vat(Vat::standard(Percent::new(dec!(19)))?)
@@ -96,7 +103,7 @@ fn main() -> Result<(), billing::Error> {
         .lines(
             pieces
                 .into_iter()
-                .flat_map(|p| p.into_lines("Bandwidth, p95", "MBS")),
+                .flat_map(|p| p.into_lines("Bandwidth, p95", "E20")),
         )
         .build()?;
     for (i, line) in doc.lines().iter().enumerate() {
@@ -117,5 +124,5 @@ fn main() -> Result<(), billing::Error> {
         doc.price_inconsistent().is_empty(),
         "PEPPOL-EN16931-R120 holds"
     );
-    Ok(())
+    Ok(vec![doc])
 }

@@ -638,6 +638,16 @@ proptest! {
     #[test]
     fn grammar_matches_0_17(s in grammar_text()) {
         let want = grammar_oracle(&s);
+        match s.parse::<billing::ExactDecimal>() {
+            Ok(x) => {
+                prop_assert_ne!(&want, &Err("malformed".to_owned()));
+                prop_assert_eq!(canonical(&s), canonical(&x.to_string()));
+                if let Ok(d) = &want {
+                    prop_assert_eq!(x.value().scale(), d.scale());
+                }
+            }
+            Err(_) => prop_assert!(want.is_err()),
+        }
         #[cfg(feature = "serde")]
         {
             #[derive(serde::Deserialize)]

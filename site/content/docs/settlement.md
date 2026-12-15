@@ -1,6 +1,6 @@
 +++
 title = "Settlement"
-description = "BT-113 payments and advances, BT-114 cash rounding, BT-111 VAT in an accounting currency, customer credits drawn before or after tax, and the residual VAT of a final invoice."
+description = "Calculate the amount due after payments, advances, credits and cash rounding. Report VAT in an accounting currency."
 weight = 90
 +++
 

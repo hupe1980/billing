@@ -352,7 +352,7 @@ proptest! {
         let held = if minimum { value(&d) >= target } else { value(&d) <= target };
         prop_assert!(held);
         // One unit less (more) misses.
-        let x = d.lines().last().unwrap().exact_net().unwrap();
+        let x = d.lines().last().unwrap().exact_net().unwrap().value();
         let step = if minimum { dec!(-0.01) } else { dec!(0.01) };
         let other = Document::builder(Currency::EUR, s)
             .lines(lines)

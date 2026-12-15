@@ -156,14 +156,13 @@ pub(crate) mod rules {
 pub enum ErrorKind {
     /// A result does not fit the representation (`i64` raw units for
     /// [`Amount`](crate::Amount), `i128` units inside [`split`](crate::split),
-    /// 96 bits for `Decimal`). Never approximated. Where a value also has
-    /// excess digits, [`ExcessPrecision`](Self::ExcessPrecision) is reported
-    /// instead.
+    /// 96 bits for `Decimal`). Exact decimal arithmetic checks the mathematical
+    /// range even when rounding would hide an overflow.
     Overflow,
-    /// `value` has non-zero digits beyond `decimals` and the operation is exact,
-    /// so it refuses rather than round.
+    /// The exact value needs more fractional digits than the target carries.
     ExcessPrecision {
-        /// The value that does not fit.
+        /// The input, or a rounded diagnostic when the exact result cannot
+        /// itself be stored in a decimal.
         value: Decimal,
         /// The number of decimals it had to fit.
         decimals: u8,
@@ -310,7 +309,11 @@ impl fmt::Display for ErrorKind {
         match self {
             Self::Overflow => f.write_str("arithmetic overflow: the result does not fit"),
             Self::ExcessPrecision { value, decimals } => {
-                write!(f, "{value} has more than {decimals} decimals")
+                if value.scale() <= u32::from(*decimals) {
+                    write!(f, "inexact at {decimals} decimals (rounded value {value})")
+                } else {
+                    write!(f, "{value} has more than {decimals} decimals")
+                }
             }
             Self::Malformed { input } => {
                 write!(f, "malformed decimal {input:?}: expected [+-]digits[.digits]")
@@ -429,7 +432,7 @@ pub enum Location {
         /// Adjustment index within the line.
         index: usize,
     },
-    /// The document-level adjustment at this index.
+    /// The adjustment at this index in a document or a standalone line.
     Adjustment(usize),
     /// The tier at this index.
     Tier(usize),

@@ -1,28 +1,18 @@
 +++
 title = "Design"
-description = "The model — inputs in, every total derived once, nothing stored that a caller could edit — the invariants the crate holds itself to, and how correctness is checked."
+description = "How billing derives totals, handles rounding and tests invoice arithmetic against independent references."
 weight = 130
 +++
 
 ## The model
 
-There are two kinds of value in the crate, and they never mix.
+Pass lines, adjustments and settlement inputs to `DocumentBuilder`.
+`build()` checks the inputs and computes line nets, VAT groups and totals.
+Only the builder can set the inputs. The document exposes its results
+through read-only accessors.
 
-**Inputs** are what you state: `Line`s (quantity, price, optional stated net, VAT,
-line allowances and charges, labels), `DocumentAdjustment`s, `apportion` inputs,
-`Bound`s, `Payment`s, a `CashRounding`, a `VatAccounting`. Their constructors are
-infallible and their fields are yours.
-
-**Derived values** are what EN 16931 computes from them: BT-131 per line, the reduced
-allowance and charge amounts, the VAT breakdown, BT-106 … BT-115, BT-111.
-`DocumentBuilder::build` validates the inputs and derives all of them **once**; a
-`Document` exposes them through infallible accessors and nothing derived can be set.
-Consequences:
-
-- **No `validate()`.** The arithmetic rules hold by construction
-  ([the totals chain](../totals/#what-holds-by-construction)).
-- **Builder order never matters** — except between credits, whose call order is their
-  priority. Setting a single-valued setting twice is `ErrorKind::ConflictingSetting`.
+- **Settings.** Setting a single-valued option twice returns
+  `ErrorKind::ConflictingSetting`. Credits apply in the order supplied.
 - **Editing re-derives.** `Document::into_builder` returns the inputs — bounds, apportion
   inputs and credits included, so they re-settle — and the next `build()` derives
   everything again.
@@ -85,21 +75,4 @@ assert_eq!(twice.kind(), &ErrorKind::ConflictingSetting { setting: "default_vat"
 | Fuzzing | does anything panic on hostile input? | `cargo-fuzz` on the parser, the splitter and serde (`just fuzz <target>`) |
 | Doctests, site examples | is the documentation true? | README doctests; `just site-verify` runs every block on this site |
 | Citations | does the cited rule say what we claim? | every rule id is hash-locked against the pinned Schematron in `citations.lock` (`just check-citations`) |
-
-## Comparison
-
-| System | Language | Notes |
-|---|---|---|
-| **Kill Bill** | Java | a billing *platform*; this is a calculation *library* |
-| **Lago**, **Orb** | various | metering and billing services; this is embeddable arithmetic |
-| **Stripe Billing**, **Chargebee**, **Zuora** | SaaS | subscription lifecycle and payments; out of scope |
-| `rust_decimal` | Rust | decimal arithmetic, no billing semantics — this crate's one required dependency |
-| `rusty-money` | Rust | money with formatting and exchange; no tariffs, VAT breakdown or EN 16931 totals |
-| `en16931` | Rust | the EN 16931 model and rules; uses amounts like these, does not compute them |
-
-## Stability
-
-Pre-1.0, a minor bump may break the API. Breaking and silent changes are listed in
-the [changelog](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
-`ErrorKind`, `TaxCategory`, `Tariff` and a few other enums are `#[non_exhaustive]`;
-`cargo-semver-checks` (`just semver`) guards against unintended breaks.
+| External validation | do the generated invoices pass XRechnung? | `just validator` checks UBL and CII examples and deliberately invalid controls |

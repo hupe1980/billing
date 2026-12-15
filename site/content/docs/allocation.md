@@ -1,6 +1,6 @@
 +++
 title = "Splitting"
-description = "Exact largest-remainder splits — split, split_matrix, Document::split and Line::segments — what they guarantee and what they cannot."
+description = "Split money, invoices and prorated lines with the largest remainder method. Preserve every cent across recipients."
 weight = 70
 +++
 
@@ -60,6 +60,17 @@ So **never split cumulative totals and bill the differences**; split each increm
 on its own.
 
 ## `split_matrix`: many totals, one set of weights
+
+Each column carries the difference between its exact and assigned shares.
+This keeps large lifetime totals out of the arithmetic. Each row product
+and the signed difference scaled by the sum of weights must fit `i128`.
+
+```rust
+use billing::{Decimal, split_matrix};
+let big = Decimal::from(1_i64 << 62);
+let rows = split_matrix(&[big; 10], &[Decimal::ONE, big], 0)?;
+assert!(rows.iter().all(|row| row == &[Decimal::ONE, big - Decimal::ONE]));
+```
 
 Splitting row by row lets the same recipient win every tie. `split_matrix` keeps
 every row's guarantees — exact row sums, per-cell quota, sign — but breaks ties by each

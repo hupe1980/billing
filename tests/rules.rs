@@ -570,3 +570,67 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn wire_tolerance_is_inclusive_before_projection() {
+    for sign in [dec!(1), dec!(-1)] {
+        for i in -1..=1 {
+            let price = Decimal::ONE + Decimal::new(i, 28);
+            let line = Line::new(
+                "x",
+                Quantity::new(sign * dec!(0.02), "C62"),
+                UnitPrice::new(Price::new(price)),
+            )
+            .with_net(dec!(0));
+            let build = |l| {
+                Document::builder(Currency::EUR, AmountScale::EN16931)
+                    .line(l)
+                    .build()
+            };
+            assert_eq!(
+                build(line.clone()).unwrap().price_inconsistent(),
+                if i > 0 { vec![0] } else { vec![] }
+            );
+            let result = build(line.with_adjustment(
+                LineAdjustment::charge(dec!(0)).with_basis(sign * dec!(2), Percent::new(price)),
+            ));
+            if i > 0 {
+                let err = result.unwrap_err();
+                assert_eq!(err.kind(), &billing::ErrorKind::AdjustmentBasis);
+                assert_eq!(
+                    err.location(),
+                    Some(&billing::Location::LineAdjustment { line: 0, index: 0 })
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_price_interval_matches_integer_cross_products() {
+    // All values here are cents except the integral price and base.
+    for q in -8i64..=8 {
+        for base in 1..=4 {
+            for stated in -5..=5 {
+                let line = Line::new(
+                    "ratio",
+                    Quantity::new(Decimal::new(q, 2), "C62"),
+                    UnitPrice::new(Price::new(dec!(2))).with_base_quantity(Decimal::from(base)),
+                )
+                .with_net(Decimal::new(stated, 2))
+                .with_adjustment(LineAdjustment::charge(dec!(0.015)))
+                .with_adjustment(LineAdjustment::allowance(dec!(0.03)));
+                let doc = Document::builder(Currency::EUR, AmountScale::EN16931)
+                    .line(line)
+                    .build()
+                    .unwrap();
+                assert_eq!(
+                    doc.price_inconsistent().is_empty(),
+                    (stated * base - 2 * q).abs() <= 2 * base
+                );
+            }
+        }
+    }
+}

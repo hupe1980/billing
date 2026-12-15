@@ -11,6 +11,7 @@ use billing::{
     Quantity, Sample, Tariff, Tier, Tiers, TransactionFee, UnitPrice, Vat, rate_series, split,
     split_gross, split_matrix,
 };
+use billing::{ExactDecimal, Usage, exact};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use rust_decimal::{Decimal, dec};
 
@@ -104,6 +105,34 @@ fn pricing(c: &mut Criterion) {
     g.bench_function("tariff graduated", |b| {
         b.iter(|| graduated.rate(black_box(dec!(12345.678))))
     });
+    for n in [3, 64, 4096] {
+        let tiers = Tiers::new(
+            (1..n)
+                .map(|k| Tier::up_to(Decimal::from(k), Price::new(dec!(1))))
+                .chain([Tier::above(Price::new(dec!(2)))]),
+        )
+        .unwrap();
+        for (name, t) in [
+            ("dense", Tariff::Graduated(tiers.clone())),
+            ("sparse", Tariff::Volume(tiers)),
+        ] {
+            let from = Billed::UpTo(Usage::from(if name == "dense" {
+                Decimal::from(n - 1)
+            } else {
+                Decimal::ONE
+            }));
+            let to = Decimal::from(n);
+            g.bench_function(format!("rate/{name}/{n}"), |b| {
+                b.iter(|| t.rate_increment(black_box(from), to).unwrap())
+            });
+            g.bench_function(format!("lines/{name}/{n}"), |b| {
+                b.iter(|| {
+                    t.increment_lines(black_box(from), to, AmountScale::EN16931, "fee", "C62")
+                        .unwrap()
+                })
+            });
+        }
+    }
     // One year of hourly spot prices, some negative.
     let year: Vec<(Decimal, Price)> = (0..8760i64)
         .map(|h| {
@@ -171,13 +200,18 @@ fn meter(c: &mut Criterion) {
     let readings: Vec<Sample> = (0..1_000_000i64)
         .map(|i| Sample::new(Decimal::new(i % 10_007, 3)).with_key(format!("k{}", i % 10_000)))
         .collect();
+    g.bench_function("unique_count 1M with key clones", |b| {
+        b.iter(|| Aggregation::UniqueCount.apply(black_box(readings.iter().cloned())))
+    });
+    let values: Vec<_> = (0..1_000_000i64)
+        .map(|i| Decimal::new(i % 10_007, 3))
+        .collect();
     for (name, kind) in [
         ("sum 1M", Aggregation::Sum),
-        ("unique_count 1M", Aggregation::UniqueCount),
         ("percentile 1M", Aggregation::Percentile(Percentile::P95)),
     ] {
         g.bench_function(name, |b| {
-            b.iter(|| kind.apply(black_box(readings.iter().cloned())))
+            b.iter(|| kind.apply(black_box(values.iter().copied().map(Sample::new))))
         });
     }
     g.finish();
@@ -203,5 +237,31 @@ fn documents(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, amount, splits, pricing, meter, documents);
+fn exact_decimal(c: &mut Criterion) {
+    let mut group = c.benchmark_group("exact");
+    for (name, qty, price) in [
+        ("sharing", dec!(-6.543211), dec!(0.12)),
+        ("wire", Decimal::new(2, 28), dec!(0.50)),
+        ("refused", Decimal::new(1, 28), dec!(0.50)),
+    ] {
+        group.bench_function(format!("raw/{name}"), |b| {
+            b.iter(|| exact::mul(black_box(qty), black_box(price)))
+        });
+        let (q, p) = (ExactDecimal::new(qty), ExactDecimal::new(price));
+        group.bench_function(format!("typed/{name}"), |b| {
+            b.iter(|| black_box(q).checked_mul(black_box(p)))
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    exact_decimal,
+    amount,
+    splits,
+    pricing,
+    meter,
+    documents
+);
 criterion_main!(benches);

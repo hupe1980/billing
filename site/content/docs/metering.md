@@ -1,6 +1,6 @@
 +++
 title = "Metering"
-description = "Readings reduced to a billable quantity as data — sum, count, unique count, min, max, latest, mean, weighted sum, weighted mean and percentile — exactly, with averages kept as fractions all the way into the invoice line."
+description = "Aggregate meter readings, convert units and preserve fractional usage through tariff calculations in Rust."
 weight = 25
 +++
 

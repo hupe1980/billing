@@ -3,12 +3,131 @@
 //! properties against a 256-bit oracle that uses no `Decimal` arithmetic and
 //! nothing from the crate.
 
-use billing::{Decimal, ErrorKind, exact};
+use billing::{Decimal, ErrorKind, ExactDecimal, exact};
 use proptest::prelude::*;
 use rust_decimal::dec;
 use std::cmp::Ordering;
 
 // ── Named regressions ───────────────────────────────────────────────────────
+
+/// SR-001, SR-004. Preserve scale and reject a nonzero 29th place.
+#[test]
+fn wire_precision_survives_until_settlement() {
+    use billing::{Amount, AmountScale, Rounding};
+    assert_eq!(size_of::<ExactDecimal>(), size_of::<Decimal>());
+    let tiny = ExactDecimal::from(Decimal::new(1, 28));
+    let price: ExactDecimal = "0.50".parse().unwrap();
+    let quantity = tiny.checked_add(tiny).unwrap();
+    let net = quantity.checked_mul(price).unwrap();
+    assert_eq!(net.checked_sub(tiny).unwrap(), ExactDecimal::ZERO);
+    assert_eq!(net.value().scale(), 28);
+    assert_eq!(net, tiny);
+    assert!(matches!(
+        tiny.checked_mul(price).unwrap_err().kind(),
+        ErrorKind::ExcessPrecision { .. }
+    ));
+    assert!(Amount::<18>::try_from(net).is_err());
+    let delta = Amount::<8>::parse("-0.78518532").unwrap();
+    assert_eq!(
+        Amount::<8>::try_from(ExactDecimal::from(delta)).unwrap(),
+        delta
+    );
+    let half: ExactDecimal = "1.005".parse().unwrap();
+    assert!(Amount::<2>::try_from(half).is_err());
+    let scale = AmountScale::new(2, Rounding::HalfAwayFromZero).unwrap();
+    assert_eq!(scale.reduce::<2>(half.into()).unwrap().to_string(), "1.01");
+    assert_eq!(price.checked_mul(quantity).unwrap().value().scale(), 28);
+    assert_eq!(
+        price
+            .checked_mul(ExactDecimal::from(dec!(4)))
+            .unwrap()
+            .to_string(),
+        "2.00"
+    );
+}
+
+#[test]
+fn fractional_overshoot_is_overflow_even_if_decimal_rounds_back() {
+    for sign in [Decimal::ONE, -Decimal::ONE] {
+        let edge = sign * Decimal::MAX;
+        let tenth = sign * dec!(0.1);
+        for result in [
+            exact::add(edge, tenth),
+            exact::add(tenth, edge),
+            exact::sub(edge, -tenth),
+            exact::mul(sign * dec!(2.3), dec!(34447027180114929388497369711)),
+        ] {
+            assert_eq!(result.unwrap_err().kind(), &ErrorKind::Overflow);
+        }
+        assert!(matches!(
+            exact::mul(sign * dec!(1.1), dec!(72025602285694852357767227577))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ExcessPrecision { .. }
+        ));
+    }
+}
+
+/// SR-002, SR-003. Text uses the same strict grammar with or without serde.
+#[test]
+fn strict_wire_text() {
+    for s in ["1_000", "1e2", ".1", "1.", " 0", "１２", "1\n"] {
+        assert!(matches!(
+            s.parse::<ExactDecimal>().unwrap_err().kind(),
+            ErrorKind::Malformed { .. }
+        ));
+    }
+    let zeros = "0".repeat(65_536);
+    for (tail, expected) in [("1.50", "1.50"), (".01", "0.01"), ("", "0")] {
+        let text = format!("{zeros}{tail}");
+        assert_eq!(text.parse::<ExactDecimal>().unwrap().to_string(), expected);
+    }
+    let max = Decimal::MAX;
+    let x = format!("{max}.{}", "0".repeat(8192))
+        .parse::<ExactDecimal>()
+        .unwrap();
+    assert_eq!(x.value(), max);
+    assert_eq!(format!("{x:.3}"), format!("{max}.000"));
+    assert_eq!(
+        format!("{max}.1")
+            .parse::<ExactDecimal>()
+            .unwrap_err()
+            .kind(),
+        &ErrorKind::Overflow
+    );
+    for s in [
+        "10000000000000000000000000000.1",
+        "0.00000000000000000000000000001",
+    ] {
+        assert!(matches!(
+            s.parse::<ExactDecimal>().unwrap_err().kind(),
+            ErrorKind::ExcessPrecision { .. }
+        ));
+    }
+}
+
+/// SR-002. JSON numbers must never pass through floating point.
+#[cfg(feature = "serde")]
+#[test]
+fn wire_strings_only() {
+    for s in [
+        "1.50",
+        "-0.0000000000000000000000000001",
+        "79228162514264337593543950335",
+    ] {
+        let json = format!("\"{s}\"");
+        let value: ExactDecimal = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&value).unwrap(), json);
+    }
+    for bad in [
+        "1.50",
+        "null",
+        "\"1e0\"",
+        "\"0.00000000000000000000000000001\"",
+    ] {
+        assert!(serde_json::from_str::<ExactDecimal>(bad).is_err());
+    }
+}
 
 #[test]
 fn exact_values_are_decimals_own() {
@@ -298,12 +417,10 @@ impl Exact {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
     Value(Decimal),
-    /// `|x| ≥ MAX + 1`.
+    /// `|x| > MAX`.
     Range,
     /// `|x| ≤ MAX`, but more digits than a `Decimal` carries.
     Places,
-    /// `MAX < |x| < MAX + 1`: `Decimal` rounds to `MAX`, so either refusal.
-    RangeOrPlaces,
 }
 
 /// 2^96, one past the largest mantissa.
@@ -334,7 +451,7 @@ fn expect(e: &Exact) -> Expected {
     match whole.cmp(&LIMIT.minus(Wide::from_u128(1))) {
         Ordering::Less => Expected::Places,
         Ordering::Equal if !fraction => Expected::Places,
-        Ordering::Equal => Expected::RangeOrPlaces,
+        Ordering::Equal => Expected::Range,
         Ordering::Greater => Expected::Range,
     }
 }
@@ -346,8 +463,8 @@ fn agrees(got: &billing::Result<Decimal>, want: Expected, rounded: Option<Decima
         (Ok(d), Expected::Value(v)) => {
             *d == v && rounded.is_some_and(|r| r == *d && r.scale() == d.scale())
         }
-        (Err(e), Expected::Range | Expected::Places | Expected::RangeOrPlaces) => match e.kind() {
-            ErrorKind::Overflow => want != Expected::Places && rounded.is_none(),
+        (Err(e), Expected::Range | Expected::Places) => match e.kind() {
+            ErrorKind::Overflow => want == Expected::Range,
             ErrorKind::ExcessPrecision { value, decimals } => {
                 want != Expected::Range
                     && rounded == Some(*value)
@@ -409,6 +526,8 @@ proptest! {
     #[test]
     fn mul_matches_the_oracle(a in any_decimal(), b in any_decimal()) {
         let (got, want) = (exact::mul(a, b), expect(&Exact::product(a, b)));
+        let typed = ExactDecimal::from(a).checked_mul(b.into()).map(Decimal::from);
+        prop_assert!(agrees(&typed, want, a.checked_mul(b)));
         prop_assert!(agrees(&got, want, a.checked_mul(b)), "{a} × {b}: {got:?}, oracle {want:?}");
     }
 
@@ -416,8 +535,12 @@ proptest! {
     #[test]
     fn add_and_sub_match_the_oracle(a in any_decimal(), b in any_decimal()) {
         let (got, want) = (exact::add(a, b), expect(&Exact::sum(a, b)));
+        let typed = ExactDecimal::from(a).checked_add(b.into()).map(Decimal::from);
+        prop_assert!(agrees(&typed, want, a.checked_add(b)));
         prop_assert!(agrees(&got, want, a.checked_add(b)), "{a} + {b}: {got:?}, oracle {want:?}");
         let (got, want) = (exact::sub(a, b), expect(&Exact::sum(a, -b)));
+        let typed = ExactDecimal::from(a).checked_sub(b.into()).map(Decimal::from);
+        prop_assert!(agrees(&typed, want, a.checked_sub(b)));
         prop_assert!(agrees(&got, want, a.checked_sub(b)), "{a} − {b}: {got:?}, oracle {want:?}");
     }
 
@@ -441,7 +564,7 @@ fn the_oracle_fits_and_classifies() {
     assert_eq!(expect(&at(max, 0)), Expected::Value(Decimal::MAX));
     assert_eq!(
         expect(&at(max.times10().plus(Wide::from_u128(5)), 1)),
-        Expected::RangeOrPlaces
+        Expected::Range
     );
     assert_eq!(
         expect(&at(max.plus(Wide::from_u128(1)), 0)),

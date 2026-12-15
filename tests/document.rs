@@ -1124,7 +1124,7 @@ fn minimum_gross_bound_is_reached_at_scale() {
             // Minimal: one unit less in the top-up misses the minimum.
             let mut lines = doc.lines().to_vec();
             let top = lines.pop().unwrap();
-            let x = top.exact_net().unwrap() - dec!(0.01);
+            let x = top.exact_net().unwrap().value() - dec!(0.01);
             let less = Document::builder(Currency::EUR, s)
                 .lines(lines)
                 .line(Line::fixed("m", x).with_vat(vat(dec!(19))))
@@ -1443,7 +1443,7 @@ fn adjustment_accessors_negation_and_exact_net() {
     let line = usage("x", dec!(3), "C62", dec!(1.5))
         .with_adjustment(adj)
         .with_adjustment(LineAdjustment::allowance(dec!(1)));
-    assert_eq!(line.exact_net().unwrap(), dec!(6)); // 4.50 + 2.50 − 1
+    assert_eq!(line.exact_net().unwrap().value(), dec!(6)); // 4.50 + 2.50 − 1
     let doc = eur().line(line).build().unwrap();
     let n = doc.negated();
     let negated = &n.lines()[0].adjustments()[0];

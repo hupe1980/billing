@@ -37,6 +37,10 @@ fn show(name: &str, doc: &Document) {
 }
 
 fn main() -> Result<(), billing::Error> {
+    invoices().map(drop)
+}
+
+pub fn invoices() -> Result<Vec<Document>, billing::Error> {
     let scale = AmountScale::EN16931;
 
     // 1. Export to Switzerland: category G, zero rate, with its exemption code.
@@ -117,5 +121,5 @@ fn main() -> Result<(), billing::Error> {
         .build()
         .err();
     assert_eq!(err.and_then(|e| e.rule()), Some("PEPPOL-EN16931-R005"));
-    Ok(())
+    Ok(vec![order1, order2, order3.clone(), order3.negated()])
 }

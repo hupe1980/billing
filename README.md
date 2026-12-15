@@ -8,19 +8,16 @@
 
 **[Guide](https://hupe1980.github.io/billing) · [API reference](https://docs.rs/billing) · [Changelog](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md)**
 
-`billing` does the arithmetic of an EN 16931 invoice exactly. You give it lines,
-allowances, charges, VAT treatments and settlement inputs; it derives every total and
-the VAT breakdown once, each amount rounded once at the interchange scale. Money is a
-fixed-point `i64`, prices are exact decimals, and every rounding is sign-symmetric.
-
-It is arithmetic only: no invoice header, no code lists, no XML.
+`billing` is a Rust library for EN 16931 invoice arithmetic. Rate usage, apply
+discounts and calculate VAT and the amount due. Each total sums amounts
+rounded at the document scale. The crate supports `no_std` with `alloc`.
 
 ## Install
 
 ```toml
 [dependencies]
-billing = "0.20"
-# billing = { version = "0.20", features = ["serde"] }
+billing = "0.21"
+# billing = { version = "0.21", features = ["serde"] }
 rust_decimal = { version = "1.43", features = ["macros"] } # for `dec!`
 ```
 
@@ -47,27 +44,44 @@ assert_eq!(s.minor_units(doc.payable())?, 4552);              // cents, for a pa
 150 kWh rate to 42.50; the 10 % allowance (4.25) lowers the VAT base, so VAT is
 38.25 × 19 % = 7.2675, rounded once to 7.27.
 
-## Taking amounts out
+## Which amount should I use?
 
-The document's `AmountScale` hands every amount out as the document states it, and
-lends its rounding to your own arithmetic:
-
-| You need | Call | |
+| Goal | API | Result |
 |---|---|---|
 | `97.47`, to render or hash | `scale.decimal(amount)` | exact or refused |
 | `9747` cents | `scale.minor_units(amount)` | exact or refused |
 | your value rounded like the document | `scale.round(x)` | once, to exactly the scale |
+| exact line or tariff piece before settlement | `line.exact_net()?` or `piece.exact_net()?` | checked `ExactDecimal` |
+| display a repeating net | `line.preview_net()?` or `piece.preview_net()?` | rounded `Decimal` |
+| settle at a fixed precision | `Amount::<8>::from_ratio(&[a, b], &[c], mode)?` | one rounding at 8 places |
 | amount × factor ÷ divisor | `scale.reduce_ratio(&[a, b], &[c])` | exact, once, never panics |
 | your own `a × b ÷ c` as a `Decimal` | `Rounding::HalfEven.ratio(&[a, b], &[c])` | rounded once, by the named mode |
 | the VAT of one base | `vat.tax(base, scale)` | BR-CO-17 |
 | the net of each line of a gross bill | `split_gross_lines(&gross, &vat, scale)` | Σ = the group's net, exactly |
+| quantities, rates and adjustments at wire precision | `ExactDecimal` | checked arithmetic keeps the full decimal range |
 | your own `a + b`, `a − b`, `a × b` | `exact::add` / `sub` / `mul` | exact or refused, never rounded to fit |
 
-`Decimal`'s own `checked_add` and `checked_mul` round when the exact result needs more
-than 28 decimals (`Decimal::MAX − 0.1` is `Decimal::MAX`); `billing::exact` refuses
-instead, with `Overflow` or `ExcessPrecision`. `checked_div` rounds in an unstated mode
-and overflows on `Decimal::MAX × 31 / 31`; `Rounding::ratio` names the mode and only
-its result can overflow.
+## Keep every digit until settlement
+
+Use `ExactDecimal` when quantities and rates arrive as decimal strings. Its
+`checked_add`, `checked_sub` and `checked_mul` return another `ExactDecimal`
+or an error. A plain `Decimal` can silently round to fit its 96-bit coefficient
+or 28 fractional places, even with `checked_*`.
+
+```rust
+use billing::{Amount, ExactDecimal};
+
+let quantity: ExactDecimal = "0.0000000000000000000000000002".parse()?;
+let net = quantity.checked_mul("0.50".parse()?)?;
+assert_eq!(net.to_string(), "0.0000000000000000000000000001");
+assert!(Amount::<18>::try_from(net).is_err()); // too small for fixed units
+assert!(net.checked_mul("0.50".parse()?).is_err()); // needs a 29th place
+# Ok::<(), billing::Error>(())
+```
+
+For one operation on existing decimals, use `billing::exact`. For division,
+choose a rounding mode with `Rounding::ratio` or settle directly with
+`AmountScale::reduce_ratio`.
 
 ## Derived once, per VAT group
 
@@ -115,55 +129,26 @@ assert_eq!(shares.iter().map(Document::tax_inclusive_total).sum::<Amount>(), wat
 # Ok::<(), billing::Error>(())
 ```
 
-## Features
+## Guides
 
-- [Amounts](https://hupe1980.github.io/billing/docs/amounts/): `Amount<P>` (fixed-point `i64`), `Price`, `AmountScale` (reduce, export, round, exact ratios), four sign-symmetric `Rounding` modes, `Rounding::ratio`, strict parsing, `exact::{add, sub, mul}` on your own decimals.
-- [Pricing](https://hupe1980.github.io/billing/docs/pricing/): `Tariff` (per unit, graduated, volume, package), `rate_series`, `rate_by_key`, `TransactionFee`, progressive billing with `Billed`.
-- [Metering](https://hupe1980.github.io/billing/docs/metering/): `Aggregation`, `Meter`, `UnitConversion`, exact `Usage` (averages stay fractions), `nearest_rank` percentiles.
-- [VAT breakdown](https://hupe1980.github.io/billing/docs/vat-breakdown/): `Vat` constructors that enforce each category's rules; BG-23 groups.
-- [Tax and discounts](https://hupe1980.github.io/billing/docs/tax-and-discounts/): line and document allowances/charges, `apportion` across VAT groups, `per_unit_levy`.
-- [Gross pricing](https://hupe1980.github.io/billing/docs/gross-pricing/): `split_gross` splits a VAT-inclusive price exactly; `split_gross_lines` gives each line of a gross group its net (BT-131), discounts included.
-- [Settlement](https://hupe1980.github.io/billing/docs/settlement/): `Payment`/`Advance` (BT-113), `Credit`, `CashRounding` (BT-114), `VatAccounting` (BT-6/BT-111), `residual_vat`.
-- [Payment terms](https://hupe1980.github.io/billing/docs/payment-terms/): `EarlyPaymentDiscount` (Skonto, with VAT correction), `late_payment_interest`.
-- [Corrections](https://hupe1980.github.io/billing/docs/corrections/): `Document::negated`, `Document::concat`, `Bound` minimums and caps.
-- [Allocation](https://hupe1980.github.io/billing/docs/allocation/): `split`, `split_matrix`, `Document::split`, `Line::segments`.
-- [Totals](https://hupe1980.github.io/billing/docs/totals/): BT-106 … BT-115 by the BR-CO identities.
-- [Errors](https://hupe1980.github.io/billing/docs/errors/): one `Error` with `kind()`, `location()` and the enforced `rule()`.
-- [E-invoicing](https://hupe1980.github.io/billing/docs/e-invoicing/): the EN 16931 rules covered and how to hand a document to a format.
-- [Design](https://hupe1980.github.io/billing/docs/design/) and [Getting started](https://hupe1980.github.io/billing/docs/getting-started/).
+- [Meter usage](https://hupe1980.github.io/billing/docs/metering/) and [price tariffs](https://hupe1980.github.io/billing/docs/pricing/).
+- [Calculate VAT](https://hupe1980.github.io/billing/docs/vat-breakdown/), [split gross prices](https://hupe1980.github.io/billing/docs/gross-pricing/) and [apply discounts](https://hupe1980.github.io/billing/docs/tax-and-discounts/).
+- [Allocate costs](https://hupe1980.github.io/billing/docs/allocation/), [correct invoices](https://hupe1980.github.io/billing/docs/corrections/) and [settle payments](https://hupe1980.github.io/billing/docs/settlement/).
 
-Full API: [docs.rs/billing](https://docs.rs/billing).
+## How are totals checked?
 
-## Guarantees
+`Document::builder` derives totals from inputs. VAT rounds once per group.
+All four rounding modes treat credits symmetrically. Splits conserve the
+original amount with deterministic ties.
 
-- **Rounded once.** Each leaf is reduced once from its exact value; each VAT group's
-  tax once from its exact base × rate. Totals are exact sums of reduced amounts.
-- **Sign-symmetric.** `round(−x) == −round(x)` for every mode, so `negated` is exact
-  and a credit rounds like its debit.
-- **Splits partition.** `split`, `split_matrix`, `split_gross_lines`, `Document::split`,
-  `Line::segments` and fixed `apportion` conserve their total exactly; ties are
-  deterministic.
-- **Derived, not stored.** A `Document` exists only through `build`; serde
-  deserialises its inputs and builds again, so no stored total can disagree.
-- **Order-free.** Builder call order does not matter, except between credits (their
-  order is their priority).
-- **Exact or refused.** Overflow, excess precision and malformed input are errors,
-  never approximations. Nothing panics on bad input except `Amount`'s `+`/`-`/`Sum`
-  on `i64` overflow and indexed accessors out of range; `checked_*` never panics.
-- **Rules by construction.** The totals identities (BR-CO-10 … BR-CO-16), group tax
-  and base (BR-CO-17, BR-S-08), amounts fitting the scale (BR-DEC-*) and
-  PEPPOL-EN16931-R120 at scale ≥ 2 hold for every built document; `tests/rules.rs`
-  checks them. Category rules (BR-S-05 …, BR-O-11, BR-B-02) are refusals.
+For stated line nets, `Document::price_inconsistent` reports differences
+above 0.02 using exact arithmetic. A profile validator can round repeating
+division differently. See [EN 16931 coverage](https://hupe1980.github.io/billing/docs/e-invoicing/)
+and the [XRechnung example checks](https://github.com/hupe1980/billing/tree/main/tools/validator).
 
-## What it is not
-
-- **The invoice header** (number, dates, type code, parties, periods, terms text) and
-  **code lists** (ISO 4217 and friends): see [`en16931`](https://crates.io/crates/en16931).
-- **Serialisation** to UBL, CII, XRechnung, ZUGFeRD / Factur-X: see
-  [`en16931-formats`](https://crates.io/crates/en16931-formats).
-- **Dates and calendars**: weights and day counts are numbers you pass in.
-
-Neither crate is a dependency of `billing`.
+Supply invoice headers and code lists separately. See
+[`en16931`](https://crates.io/crates/en16931) for invoice rules and
+[`en16931-formats`](https://crates.io/crates/en16931-formats) for UBL and CII.
 
 ## MSRV, `no_std` and features
 
@@ -176,12 +161,7 @@ Neither crate is a dependency of `billing`.
   (`VatGroup`, `CreditApplication`) serialise but never deserialise. For your own
   `Decimal` fields use `#[serde(with = "billing::decimal_str")]`: a bare `Decimal`
   follows `rust_decimal`'s serde, which accepts JSON numbers.
-- **Dependencies**: `rust_decimal` ≥ 1.43 and optional `serde`.
-
-## Upgrading
-
-Breaking releases have no deprecation shims. Each release's old → new table is in the
-[CHANGELOG](https://github.com/hupe1980/billing/blob/main/CHANGELOG.md).
+- **Dependencies**: `rust_decimal` ≥ 1.43 and optional `serde` ≥ 1.0.220.
 
 ## License
 

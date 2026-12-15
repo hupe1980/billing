@@ -1,11 +1,3 @@
-{#- Shared shell. Every page-level template extends this one.
-
-    The head is where the SEO lives, and it is derived here rather than in each
-    child template so that no page can quietly ship without a description or a
-    canonical URL. Zola puts `page` in scope for page templates and `section` for
-    section templates; neither exists on a bare template, so each lookup falls back
-    to the site-level value. -#}
-
 {%- if page is defined -%}
   {%- set node_title = page.title -%}
   {%- set node_desc = page.description | default(value=config.description) -%}
@@ -23,11 +15,6 @@
   {%- set node_type = "website" -%}
 {%- endif -%}
 
-{#- The landing page owns the site title verbatim; every other page gets
-    "Page · billing", which keeps the brand in the SERP without pushing the
-    distinguishing words past the ~60 characters Google renders. The landing page is
-    identified by its path rather than by comparing permalinks, because a trailing
-    slash makes that comparison silently false and the title doubles. -#}
 {%- set is_home = section is defined and section.relative_path == "_index.md" -%}
 {%- if node_title and not is_home -%}
   {%- set head_title = node_title ~ " · billing" -%}
@@ -44,32 +31,29 @@
 <meta name="description" content="{{ node_desc }}">
 <link rel="canonical" href="{{ node_url }}">
 
-{#- Open Graph and Twitter decide what a link looks like when it is pasted into
-    Slack, Mastodon or a search-result preview. -#}
 <meta property="og:type" content="{{ node_type }}">
 <meta property="og:site_name" content="billing">
 <meta property="og:title" content="{{ head_title }}">
 <meta property="og:description" content="{{ node_desc }}">
 <meta property="og:url" content="{{ node_url }}">
-<meta property="og:image" content="{{ get_url(path='og.png') }}">
+<meta property="og:image" content="{{ get_url(path=config.extra.og_image) }}">
+<meta property="og:image:alt" content="billing — EN 16931 invoice arithmetic for Rust">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{{ head_title }}">
 <meta name="twitter:description" content="{{ node_desc }}">
-<meta name="twitter:image" content="{{ get_url(path='og.png') }}">
+<meta name="twitter:image" content="{{ get_url(path=config.extra.og_image) }}">
 
 <meta name="theme-color" content="#0e1117" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 
 <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
 <link rel="stylesheet" href="{{ get_url(path='style.css') }}">
-{#- Two highlighting palettes selected by the media attribute. The theme toggle
-    rewrites those attributes rather than swapping a stylesheet, so there is no
-    flash of the wrong palette. -#}
 <link rel="stylesheet" id="syntax-light" href="{{ get_url(path='giallo-light.css') }}" media="(prefers-color-scheme: light)">
 <link rel="stylesheet" id="syntax-dark" href="{{ get_url(path='giallo-dark.css') }}" media="(prefers-color-scheme: dark)">
 <link rel="sitemap" type="application/xml" href="{{ get_url(path='sitemap.xml') }}">
 
-{#- Applied before first paint, so a stored dark preference never flashes white. -#}
 <script>
 (function () {
   try {
@@ -94,15 +78,21 @@
  "isPartOf":{"@type":"WebSite","name":"billing","url":{{ config.base_url | json_encode | safe }}},
  "about":{"@type":"SoftwareSourceCode","name":"billing","programmingLanguage":"Rust",
           "codeRepository":{{ config.extra.repo | json_encode | safe }}}}
-{%- else %}
+{%- elif is_home %}
 {"@context":"https://schema.org","@type":"SoftwareSourceCode",
  "name":"billing",
  "description":{{ config.description | json_encode | safe }},
- "url":{{ config.base_url | json_encode | safe }},
+ "url":{{ node_url | json_encode | safe }},
  "codeRepository":{{ config.extra.repo | json_encode | safe }},
  "programmingLanguage":{"@type":"ComputerLanguage","name":"Rust"},
- "license":"https://spdx.org/licenses/MIT.html",
+ "version":{{ config.extra.version | json_encode | safe }},
+ "license":["https://spdx.org/licenses/MIT.html","https://spdx.org/licenses/Apache-2.0.html"],
+ "sameAs":[{{ config.extra.crate | json_encode | safe }},{{ config.extra.api_docs | json_encode | safe }}],
  "author":{"@type":"Person","name":{{ config.author | json_encode | safe }}}}
+{%- else %}
+{"@context":"https://schema.org","@type":"CollectionPage",
+ "name":{{ head_title | json_encode | safe }},"url":{{ node_url | json_encode | safe }},
+ "description":{{ node_desc | json_encode | safe }}}
 {%- endif %}
 </script>
 </head>
@@ -141,8 +131,7 @@
       <a href="{{ config.extra.repo }}/blob/main/LICENSE-APACHE" rel="noopener">Apache-2.0</a>.
     </p>
     <p class="muted">
-      Not legal or tax advice. Rule citations are given so that you can check them
-      against the published CEN and Peppol artefacts yourself.
+      Check the rules for your invoice profile. This guide is not legal or tax advice.
     </p>
   </div>
 </footer>

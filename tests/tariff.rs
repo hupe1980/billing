@@ -15,7 +15,7 @@ fn p(x: Decimal) -> Price {
 }
 
 fn total(pieces: &[Piece]) -> Decimal {
-    pieces.iter().map(|x| x.exact_net().unwrap()).sum()
+    pieces.iter().map(|x| x.exact_net().unwrap().value()).sum()
 }
 
 /// 0–100 @ 0.30 + 10 flat, –500 @ 0.25 + 5 flat, above @ 0.20.

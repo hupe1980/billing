@@ -14,9 +14,6 @@ use crate::{
     Usage, Vat, split, split_matrix,
 };
 
-/// Peppol's absolute tolerance in R040 and R120 (`u:slack(…, 0.02)`).
-pub(crate) const SLACK: Decimal = Decimal::from_parts(2, 0, 0, false, 2);
-
 /// Negate, keeping a zero a (positive) zero.
 pub(crate) fn neg(d: Decimal) -> Decimal {
     if d.is_zero() { Decimal::ZERO } else { -d }
@@ -62,12 +59,7 @@ fn check_basis(
         }
         .into());
     }
-    let expected = crate::Rounding::HalfEven.ratio(&[base, pct], &[Decimal::ONE_HUNDRED])?;
-    let diff = amount
-        .to_decimal()
-        .checked_sub(expected)
-        .map_or(Decimal::MAX, |d| d.abs());
-    if diff > SLACK {
+    if !crate::decimal::Fraction::of(&[base, pct], &[Decimal::ONE_HUNDRED])?.within_slack(amount)? {
         return Err(ErrorKind::AdjustmentBasis.into());
     }
     Ok(())
@@ -380,7 +372,7 @@ impl DocumentAdjustment {
 /// let line = Line::new("energy", Quantity::new(dec!(1000), "KWH"), UnitPrice::new(Price::new(dec!(0.30))))
 ///     .with_adjustment(LineAdjustment::allowance(dec!(5)).with_reason("bonus"))
 ///     .with_label("meter", "4711");
-/// assert_eq!(line.exact_net()?, dec!(295));
+/// assert_eq!(line.exact_net()?.value(), dec!(295));
 /// assert_eq!(Line::fixed("refund", dec!(-50)).quantity().value(), dec!(-1));
 /// # Ok::<(), billing::Error>(())
 /// ```
@@ -580,15 +572,46 @@ impl Line {
         self.labels.get(key).map(String::as_str)
     }
 
-    /// The exact net before any rounding: the stated net or `quantity × price /
-    /// base` (the exact quantity's fraction for [`Line::from_usage`]), plus
-    /// charges, minus allowances. A non-terminating quotient (base 3)
-    /// is carried to `Decimal`'s 28 digits; the document itself reduces the exact
-    /// rational.
+    /// Exact pre-settlement net. A stated price part takes precedence. Adjustments apply in order.
+    /// Use [`Self::preview_net`] for a rounded display value.
+    ///
+    /// # Errors
+    /// [`ErrorKind::ExcessPrecision`] if a step loses digits and
+    /// [`ErrorKind::Overflow`] outside the decimal range.
+    /// A derived price with zero base returns [`ErrorKind::InvalidBaseQuantity`].
+    pub fn exact_net(&self) -> Result<crate::ExactDecimal> {
+        let mut net = match self.net {
+            Some(n) => n.into(),
+            None => {
+                let (q, d) = self.exact.unwrap_or((self.quantity.value(), Decimal::ONE));
+                crate::decimal::Fraction::exact_price(
+                    q,
+                    self.price.price().value(),
+                    d,
+                    self.price.base_quantity(),
+                )?
+            }
+        };
+        for (i, a) in self.adjustments.iter().enumerate() {
+            net = match a.kind {
+                AdjustmentKind::Charge => net.checked_add(a.amount.into()),
+                AdjustmentKind::Allowance => net.checked_sub(a.amount.into()),
+            }
+            .map_err(|e| e.at(Location::Adjustment(i)))?;
+        }
+        Ok(net)
+    }
+
+    /// Decimal preview of the stated net or `quantity × price / base`, plus
+    /// charges and minus allowances. This uses the quantity fraction for
+    /// [`Line::from_usage`]. The quotient and subsequent sums can round to
+    /// fit a [`Decimal`], even for terminating products such as 1e-28 × 0.5.
+    /// For the booked amount use [`crate::Document::line_net`], which settles
+    /// from the original inputs.
     ///
     /// # Errors
     /// [`ErrorKind::InvalidBaseQuantity`] for a zero base, [`ErrorKind::Overflow`].
-    pub fn exact_net(&self) -> Result<Decimal> {
+    pub fn preview_net(&self) -> Result<Decimal> {
         let overflow = || Error::from(ErrorKind::Overflow);
         let mut net = match self.net {
             Some(n) => n,
@@ -876,7 +899,8 @@ pub fn apportion(
 /// A per-unit levy (Stromsteuer, Konzessionsabgabe …) as **one line**:
 /// Σ quantity of the lines `applies` selects × `rate`, in `unit`. The levy is an
 /// ordinary line, taxed like any other (give it a [`Vat`] or let the document's
-/// default apply).
+/// default apply). Fractional usage contributes its exact ratio, even when
+/// the quantity displayed on the line has been rounded.
 ///
 /// ```
 /// use billing::{Price, UnitPrice, Line, Quantity, per_unit_levy};
@@ -884,13 +908,14 @@ pub fn apportion(
 ///
 /// let lines = [Line::new("energy", Quantity::new(dec!(1000), "KWH"), UnitPrice::new(Price::new(dec!(0.30))))];
 /// let tax = per_unit_levy("electricity tax", &lines, |_| true, UnitPrice::new(Price::new(dec!(0.0205))), "KWH")?;
-/// assert_eq!(tax.exact_net()?, dec!(20.5));
+/// assert_eq!(tax.exact_net()?.value(), dec!(20.5));
 /// # Ok::<(), billing::Error>(())
 /// ```
 ///
 /// # Errors
 /// [`ErrorKind::PriceBaseUnit`] (located) if a selected line's quantity is not
-/// in `unit`; [`ErrorKind::Overflow`].
+/// in `unit`, or [`ErrorKind::Overflow`] at the first line whose running
+/// sum cannot be represented exactly by [`Usage`] arithmetic.
 pub fn per_unit_levy(
     description: &str,
     lines: &[Line],
@@ -898,19 +923,37 @@ pub fn per_unit_levy(
     rate: UnitPrice,
     unit: &str,
 ) -> Result<Line> {
+    // Keep the original decimal scale and cheap addition until a selected
+    // line requires a fraction. Never add a fraction's display projection.
     let mut total = Decimal::ZERO;
+    let mut usage: Option<Usage> = None;
     for (i, line) in lines.iter().enumerate() {
         if !applies(line) {
             continue;
         }
+        let at = |e: Error| e.at(Location::Line(i));
         if line.quantity.unit() != unit {
-            return Err(Error::from(ErrorKind::PriceBaseUnit).at(Location::Line(i)));
+            return Err(at(ErrorKind::PriceBaseUnit.into()));
         }
-        total = total
-            .checked_add(line.quantity.value())
-            .ok_or_else(|| Error::from(ErrorKind::Overflow).at(Location::Line(i)))?;
+        match (usage, line.exact) {
+            (None, None) => {
+                total = crate::exact::sum(total, line.quantity.value())
+                    .ok_or_else(|| at(ErrorKind::Overflow.into()))?;
+            }
+            (prior, exact) => {
+                let next = match exact {
+                    Some((n, d)) => Usage::checked(n, d).map_err(at)?,
+                    None => Usage::from(line.quantity.value()),
+                };
+                let prior = prior.unwrap_or_else(|| Usage::from(total));
+                usage = Some(prior.checked_add(next).map_err(at)?);
+            }
+        }
     }
-    Ok(Line::new(description, Quantity::new(total, unit), rate))
+    Ok(match usage {
+        Some(q) => Line::from_usage(description, q, unit, rate),
+        None => Line::new(description, Quantity::new(total, unit), rate),
+    })
 }
 
 impl crate::tariff::Piece {
